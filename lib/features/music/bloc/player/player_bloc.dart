@@ -97,9 +97,12 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
     on<PlaybackToggleShuffle>(_onToggleShuffle);
     on<PlaybackCycleRepeatMode>(_onCycleRepeatMode);
     on<PlaybackQueueNext>(_onQueueNext);
+    on<PlaybackPlayQueued>(_onPlayQueued);
     on<PlaybackQueueAdd>(_onQueueAdd);
     on<PlaybackQueueMoved>(_onQueueMoved);
     on<PlaybackQueueRemoved>(_onQueueRemoved);
+    on<PlaybackQueueMovedTo>(_onQueueMovedTo);
+    on<PlaybackQueueRemovedAt>(_onQueueRemovedAt);
     on<PlaybackSetSleepTimer>(_onSetSleepTimer);
     on<PlaybackSleepTimerElapsed>(_onSleepTimerElapsed);
     on<PlaybackSessionRestore>(_onSessionRestore);
@@ -664,6 +667,14 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
     if (next != null) add(PlaybackPlayPath(next));
   }
 
+  void _onPlayQueued(PlaybackPlayQueued event, Emitter<PlaybackState> emit) {
+    final index = event.index;
+    if (index < 0 || index >= state.playNext.length) return;
+    final queued = state.playNext[index];
+    emit(state.copyWith(playNext: [...state.playNext]..removeAt(index)));
+    add(PlaybackPlayPath(queued, fromQueue: true));
+  }
+
   void _onPlayPrevious(
     PlaybackPlayPrevious event,
     Emitter<PlaybackState> emit,
@@ -760,6 +771,98 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
       return;
     }
     _setUpNext([...upNext]..removeAt(index), emit);
+  }
+
+  void _onQueueMovedTo(
+    PlaybackQueueMovedTo event,
+    Emitter<PlaybackState> emit,
+  ) {
+    final (:paths, currentIndex: current) = state.queue;
+    final from = event.from;
+    if (from < 0 || from >= paths.length) return;
+    final to = event.to.clamp(0, paths.length - 1);
+    if (to == from) return;
+
+    // Only songs to come: as before.
+    if (from > current && to > current) {
+      _onQueueMoved(
+        PlaybackQueueMoved(from - current - 1, to - current - 1),
+        emit,
+      );
+      return;
+    }
+    final moved = [...paths];
+    moved.insert(to, moved.removeAt(from));
+    // Where the current song ends up.
+    final int newCurrent;
+    if (from == current) {
+      newCurrent = to;
+    } else if (from < current && to >= current) {
+      newCurrent = current - 1;
+    } else if (from > current && to <= current) {
+      newCurrent = current + 1;
+    } else {
+      newCurrent = current;
+    }
+    _setQueue(moved, newCurrent, emit);
+  }
+
+  void _onQueueRemovedAt(
+    PlaybackQueueRemovedAt event,
+    Emitter<PlaybackState> emit,
+  ) {
+    final (:paths, currentIndex: current) = state.queue;
+    final position = event.position;
+    if (position < 0 || position >= paths.length) return;
+
+    if (position > current) {
+      // A song to come: as before.
+      _onQueueRemoved(PlaybackQueueRemoved(position - current - 1), emit);
+    } else if (position < current) {
+      // A played song: Previous skips it.
+      _setQueue([...paths]..removeAt(position), current - 1, emit);
+    }
+    // The playing song stays.
+  }
+
+  /// Makes [paths] the queue, the current song at [current] (-1: none).
+  /// "Play next" songs join the order; each song is kept once.
+  void _setQueue(List<String> paths, int current, Emitter<PlaybackState> emit) {
+    final song = current >= 0 ? paths[current] : null;
+    final seen = <String>{?song};
+    final upcoming = [
+      for (final path in paths.skip(current + 1))
+        if (seen.add(path)) path,
+    ];
+    final played = [
+      for (final path in paths.take(max(current, 0)))
+        if (seen.add(path)) path,
+    ];
+    final order = [...played, ?song, ...upcoming];
+    final plain = _plainOrderFor(order);
+    emit(
+      state.copyWith(
+        order: plain,
+        shuffledOrder: state.isShuffled ? order : null,
+        playNext: const [],
+        currentIndex: song == null ? null : plain.indexOf(song),
+        anchorPath: null,
+        followsLibrary: false,
+      ),
+    );
+  }
+
+  /// The unshuffled order matching a new play [order].
+  List<String> _plainOrderFor(List<String> order) {
+    if (!state.isShuffled) return order;
+    final inOrder = order.toSet();
+    final known = state.order.toSet();
+    return [
+      for (final path in state.order)
+        if (inOrder.contains(path)) path,
+      for (final path in order)
+        if (!known.contains(path)) path,
+    ];
   }
 
   /// Makes [upNext] what plays after the current song. The "play next"

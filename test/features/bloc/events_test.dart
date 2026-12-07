@@ -70,6 +70,10 @@ void main() {
       );
       expect(PlaybackQueueNext(song), PlaybackQueueNext(song));
       expect(PlaybackQueueNext(song), isNot(PlaybackQueueNext(other)));
+      expect(const PlaybackPlayQueued(1), const PlaybackPlayQueued(1));
+      expect(const PlaybackPlayQueued(1), isNot(const PlaybackPlayQueued(2)));
+      expect(const PlaybackQueueMovedTo(1, 2), const PlaybackQueueMovedTo(1, 2));
+      expect(const PlaybackQueueRemovedAt(1).props, [1]);
       expect(
         PlaybackSetSleepTimer(SleepTimerOption.minutes5).props,
         [SleepTimerOption.minutes5],

@@ -23,6 +23,30 @@ import 'package:mechanix_music/features/music/presentation/widgets/playlists/ren
 import 'package:mechanix_music/l10n/music_localizations.dart';
 import 'package:widgets/widgets.dart';
 
+/// Maps a drag in the shown rows to `from`/`to` in [paths] for
+/// [PlaylistSongMoved]. `to` is the index of the song it now precedes, or
+/// `paths.length` for the end.
+@visibleForTesting
+({int from, int to})? playlistSongMove(
+  List<String> paths,
+  List<String> shown,
+  int oldIndex,
+  int newIndex,
+) {
+  if (oldIndex < 0 || oldIndex >= shown.length) return null;
+  final reordered = [...shown];
+  final moving = reordered.removeAt(oldIndex);
+  reordered.insert(newIndex.clamp(0, reordered.length), moving);
+  final at = reordered.indexOf(moving);
+  final from = paths.indexOf(moving);
+  if (from == -1 || at == oldIndex) return null;
+  // The song it now comes before, if any.
+  final before = at + 1 < reordered.length ? reordered[at + 1] : null;
+  final to = before == null ? paths.length : paths.indexOf(before);
+  if (to == -1) return null;
+  return (from: from, to: to);
+}
+
 /// A playlist: its songs (reorderable, swipe for the menu) followed by the
 /// library songs that can be added to it. [isNew] shows the "Create
 /// playlist" title for a playlist that was just created.
@@ -130,15 +154,15 @@ class _PlaylistBodyState extends State<_PlaylistBody> {
   ];
 
   void _onReorder(List<SongModel> shown, int oldIndex, int newIndex) {
-    // Map indices of the shown rows back to the playlist's paths.
-    final paths = widget.playlist.songPaths;
-    final from = paths.indexOf(shown[oldIndex].path);
-    final to = newIndex >= shown.length
-        ? paths.length
-        : paths.indexOf(shown[newIndex].path);
-    if (from == -1 || to == -1) return;
+    final move = playlistSongMove(
+      widget.playlist.songPaths,
+      [for (final song in shown) song.path],
+      oldIndex,
+      newIndex,
+    );
+    if (move == null) return;
     context.read<PlaylistBloc>().add(
-      PlaylistSongMoved(widget.playlist.id, from, to),
+      PlaylistSongMoved(widget.playlist.id, move.from, move.to),
     );
   }
 

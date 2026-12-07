@@ -161,6 +161,15 @@ class PlaybackQueueNext extends PlaybackEvent {
   List<Object?> get props => [song];
 }
 
+/// Plays the "play next" song at [index] now, keeping the place in the order.
+class PlaybackPlayQueued extends PlaybackEvent {
+  final int index;
+  const PlaybackPlayQueued(this.index);
+
+  @override
+  List<Object?> get props => [index];
+}
+
 /// Adds a song to the end of the "play next" queue: after the songs queued
 /// before it, before the rest of the play order.
 class PlaybackQueueAdd extends PlaybackEvent {
@@ -189,6 +198,26 @@ class PlaybackQueueRemoved extends PlaybackEvent {
 
   @override
   List<Object?> get props => [index];
+}
+
+/// Moves a song in the whole queue ([PlaybackState.queue]) from [from] to
+/// its final position [to]. The playing song can move too.
+class PlaybackQueueMovedTo extends PlaybackEvent {
+  final int from;
+  final int to;
+  const PlaybackQueueMovedTo(this.from, this.to);
+
+  @override
+  List<Object?> get props => [from, to];
+}
+
+/// Removes the song at [position] of the whole queue, except the playing one.
+class PlaybackQueueRemovedAt extends PlaybackEvent {
+  final int position;
+  const PlaybackQueueRemovedAt(this.position);
+
+  @override
+  List<Object?> get props => [position];
 }
 
 /// Sets (or with null, cancels) the sleep timer.

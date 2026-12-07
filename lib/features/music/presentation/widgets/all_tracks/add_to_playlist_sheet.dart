@@ -11,8 +11,8 @@ import 'package:mechanix_music/features/music/data/repository/playlist_repositor
 import 'package:mechanix_music/l10n/music_localizations.dart';
 import 'package:widgets/widgets.dart';
 
-/// Opens the "Add to playlist" sheet for [song]. All boxes start unticked;
-/// Save adds the song to the ticked playlists (it is never removed here).
+/// Opens the "Add to playlist" sheet for [song]. Playlists that have it
+/// are ticked and locked; Save adds it to the ticked ones.
 Future<void> showAddToPlaylistSheet(
   BuildContext context,
   SongModel song,
@@ -54,6 +54,12 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
   final Set<String> _selected = {};
   bool _creating = false;
   bool _saving = false;
+
+  /// A playlist is being created: blocks a second ✓ tap.
+  bool _addingPlaylist = false;
+
+  /// Names in use (trimmed, lower case), Favourites included.
+  final _takenNames = <String>{};
   final _nameController = TextEditingController();
 
   @override
@@ -86,6 +92,7 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
       _notify(AppLocalizations.of(context)!.playlistsLoadFailed);
       return;
     }
+    _takenNames.addAll([for (final p in stored) _nameKey(p.name)]);
     // Favourites has its own menu option, so only user playlists are listed.
     final playlists = [
       for (final playlist in stored)
@@ -102,20 +109,40 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
     });
   }
 
+  /// Closes the new playlist field without creating one.
+  void _cancelCreating() {
+    setState(() {
+      _creating = false;
+      _nameController.clear();
+    });
+  }
+
+  static String _nameKey(String name) => name.trim().toLowerCase();
+
   Future<void> _createPlaylist() async {
     final name = _nameController.text.trim();
-    if (name.isEmpty) return;
+    if (name.isEmpty || _addingPlaylist) return;
+    if (_takenNames.contains(_nameKey(name))) {
+      // The field stays open to pick another name.
+      _notify(AppLocalizations.of(context)!.playlistNameTaken(name));
+      return;
+    }
 
+    setState(() => _addingPlaylist = true);
     final PlaylistModel playlist;
     try {
       playlist = await widget.repository.createPlaylist(name);
     } catch (e) {
       AppLogger.e('[AddToPlaylistSheet] Creating a playlist failed: $e');
-      if (mounted) _notify(AppLocalizations.of(context)!.playlistCreateFailed);
+      if (!mounted) return;
+      setState(() => _addingPlaylist = false);
+      _notify(AppLocalizations.of(context)!.playlistCreateFailed);
       return;
     }
     if (!mounted) return;
+    _takenNames.add(_nameKey(playlist.name));
     setState(() {
+      _addingPlaylist = false;
       final playlists = _playlists ?? [];
       if (!playlists.any((p) => p.id == playlist.id)) {
         _playlists = [...playlists, playlist];
@@ -129,15 +156,23 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
 
   Future<void> _save() async {
     setState(() => _saving = true);
-    // Only adds: the song stays in the playlists it is already in (their
-    // boxes start unticked, so they are not a request to remove it).
+    // Only adds: the song stays where it already is.
     final path = widget.song.path;
     final l10n = AppLocalizations.of(context)!;
+    final containing = {
+      for (final playlist in _playlists ?? const <PlaylistModel>[])
+        if (playlist.songPaths.contains(path)) playlist.id,
+    };
+    // Nothing new ticked (safety net; locked rows can't be ticked).
+    if (containing.containsAll(_selected)) {
+      _notify(l10n.alreadyInPlaylist);
+      Navigator.of(context).pop(false);
+      return;
+    }
     try {
       await widget.repository.setSongPlaylists(path, {
         ..._selected,
-        for (final playlist in _playlists ?? const <PlaylistModel>[])
-          if (playlist.songPaths.contains(path)) playlist.id,
+        ...containing,
       });
     } catch (e) {
       AppLogger.e('[AddToPlaylistSheet] Saving playlists failed: $e');
@@ -156,6 +191,8 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
     final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final playlists = _playlists;
+    // Nothing ticked: nothing to save.
+    final canSave = playlists != null && !_saving && _selected.isNotEmpty;
 
     return SafeArea(
       top: false,
@@ -165,7 +202,7 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
         children: [
           // Spacing measured from the design.
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 40, 20, 18),
+            padding: const EdgeInsets.fromLTRB(22, 0, 20, 18),
             child: Text(
               l10n.addToPlaylist,
               style: theme.textTheme.headlineSmall?.copyWith(
@@ -177,104 +214,133 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
             // Lets the list be dragged with the mouse too (a mouse wheel
             // already scrolls it); it scrolls once it is taller than the
             // space the sheet has.
-            child: ScrollConfiguration(
-              behavior: ScrollConfiguration.of(context).copyWith(
-                dragDevices: {PointerDeviceKind.touch, PointerDeviceKind.mouse},
-              ),
-              child: playlists == null
-                  ? const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Center(child: CircularProgressIndicator()),
-                    )
-                  : ListView(
-                      shrinkWrap: true,
-                      children: [
-                        if (playlists.isEmpty && !_creating)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 8,
-                            ),
-                            child: Text(
-                              l10n.noPlaylists,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
+            // The Material clips row highlights to the list.
+            child: Material(
+              type: MaterialType.transparency,
+              clipBehavior: Clip.hardEdge,
+              child: ScrollConfiguration(
+                behavior: ScrollConfiguration.of(context).copyWith(
+                  dragDevices: {
+                    PointerDeviceKind.touch,
+                    PointerDeviceKind.mouse,
+                  },
+                ),
+                child: playlists == null
+                    ? const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    : ListView(
+                        shrinkWrap: true,
+                        children: [
+                          if (playlists.isEmpty && !_creating)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 8,
+                              ),
+                              child: Text(
+                                l10n.noPlaylists,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
                               ),
                             ),
-                          ),
-                        for (final playlist in playlists)
-                          _PlaylistRow(
-                            playlist: playlist,
-                            selected: _selected.contains(playlist.id),
-                            onToggle: () => _toggle(playlist),
-                          ),
-                        if (_creating)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 8,
+                          for (final playlist in playlists)
+                            _PlaylistRow(
+                              playlist: playlist,
+                              selected: _selected.contains(playlist.id),
+                              alreadyAdded: playlist.songPaths.contains(
+                                widget.song.path,
+                              ),
+                              onToggle: () => _toggle(playlist),
                             ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: MechanixTextField.outlined(
-                                    key: const ValueKey('new_playlist_field'),
-                                    controller: _nameController,
-                                    autofocus: true,
-                                    hintText: l10n.playlistName,
-                                    textInputAction: TextInputAction.done,
-                                    onSubmitted: (_) => _createPlaylist(),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                MechanixIconButton.standard(
-                                  key: const ValueKey('new_playlist_confirm'),
-                                  type: IconButtonType.rounded,
-                                  icon: const Icon(Icons.check),
-                                  onPressed: _createPlaylist,
-                                ),
-                              ],
-                            ),
-                          )
-                        else
-                          // Not in the design; kept so a playlist can still
-                          // be created from here. Laid out like the rows.
-                          InkWell(
-                            key: const ValueKey('new_playlist_tile'),
-                            onTap: () => setState(() => _creating = true),
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                21,
-                                21,
-                                26,
-                                21,
+                          if (_creating)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 8,
                               ),
                               child: Row(
                                 children: [
-                                  SizedBox.square(
-                                    dimension: 54,
-                                    child: Icon(
-                                      Icons.add,
-                                      color: theme.colorScheme.onSurface,
+                                  Expanded(
+                                    child: MechanixTextField.outlined(
+                                      key: const ValueKey('new_playlist_field'),
+                                      controller: _nameController,
+                                      autofocus: true,
+                                      hintText: l10n.playlistName,
+                                      textInputAction: TextInputAction.done,
+                                      onSubmitted: (_) => _createPlaylist(),
                                     ),
                                   ),
-                                  const SizedBox(width: 14),
-                                  Text(
-                                    l10n.newPlaylist,
-                                    style: theme.textTheme.titleLarge?.copyWith(
-                                      color: theme.colorScheme.onSurface,
-                                    ),
+                                  const SizedBox(width: 8),
+                                  // Needs a name; off while creating.
+                                  ValueListenableBuilder<TextEditingValue>(
+                                    valueListenable: _nameController,
+                                    builder: (context, value, _) =>
+                                        MechanixIconButton.standard(
+                                          key: const ValueKey(
+                                            'new_playlist_confirm',
+                                          ),
+                                          type: IconButtonType.rounded,
+                                          icon: const Icon(Icons.check),
+                                          onPressed:
+                                              value.text.trim().isEmpty ||
+                                                  _addingPlaylist
+                                              ? null
+                                              : _createPlaylist,
+                                        ),
+                                  ),
+                                  // Back to the list without creating one.
+                                  MechanixIconButton.standard(
+                                    key: const ValueKey('new_playlist_cancel'),
+                                    type: IconButtonType.rounded,
+                                    icon: const Icon(Icons.close),
+                                    onPressed: _cancelCreating,
                                   ),
                                 ],
                               ),
+                            )
+                          else
+                            // Not in the design; laid out like the rows.
+                            InkWell(
+                              key: const ValueKey('new_playlist_tile'),
+                              onTap: () => setState(() => _creating = true),
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  21,
+                                  21,
+                                  26,
+                                  21,
+                                ),
+                                child: Row(
+                                  children: [
+                                    SizedBox.square(
+                                      dimension: 54,
+                                      child: Icon(
+                                        Icons.add,
+                                        color: theme.colorScheme.onSurface,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    Text(
+                                      l10n.newPlaylist,
+                                      style: theme.textTheme.titleLarge
+                                          ?.copyWith(
+                                            color: theme.colorScheme.onSurface,
+                                          ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
-                          ),
-                      ],
-                    ),
+                        ],
+                      ),
+              ),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
             child: Row(
               spacing: 13,
               children: [
@@ -304,15 +370,19 @@ class _AddToPlaylistSheetState extends State<AddToPlaylistSheet> {
                     key: const ValueKey('add_to_playlist_save'),
                     labelText: Text(
                       l10n.save.toUpperCase(),
+                      // The text style's colour wins: set it per state.
                       style: theme.textTheme.headlineSmall?.copyWith(
-                        color: theme.colorScheme.onSurface,
+                        color: canSave
+                            ? theme.colorScheme.onSurface
+                            : theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
                     icon: Icons.check,
                     widthSizing: ButtonLayoutSizing.fill,
                     backgroundColor: theme.colorScheme.surfaceContainerHighest,
                     foregroundColor: theme.colorScheme.onSurface,
-                    onPressed: playlists == null || _saving ? null : _save,
+                    disabledForegroundColor: theme.colorScheme.onSurfaceVariant,
+                    onPressed: canSave ? _save : null,
                   ),
                 ),
               ],
@@ -331,11 +401,15 @@ class _PlaylistRow extends StatelessWidget {
     required this.playlist,
     required this.selected,
     required this.onToggle,
+    this.alreadyAdded = false,
   });
 
   final PlaylistModel playlist;
   final bool selected;
   final VoidCallback onToggle;
+
+  /// The playlist already has the song: shown ticked, can't be changed.
+  final bool alreadyAdded;
 
   @override
   Widget build(BuildContext context) {
@@ -345,7 +419,7 @@ class _PlaylistRow extends StatelessWidget {
 
     return InkWell(
       key: ValueKey('playlist_row_${playlist.id}'),
-      onTap: onToggle,
+      onTap: alreadyAdded ? null : onToggle,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(21, 21, 26, 21),
         child: Row(
@@ -384,7 +458,10 @@ class _PlaylistRow extends StatelessWidget {
                 ],
               ),
             ),
-            MechanixCheckbox(value: selected, onChanged: (_) => onToggle()),
+            MechanixCheckbox(
+              value: selected || alreadyAdded,
+              onChanged: alreadyAdded ? null : (_) => onToggle(),
+            ),
           ],
         ),
       ),

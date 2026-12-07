@@ -10,12 +10,11 @@ import 'package:mechanix_music/l10n/music_localizations.dart';
 import 'package:widgets/widgets.dart';
 
 /// "PLAYING NEXT [n]" header with a horizontal list of the whole queue:
-/// songs already played (dimmed), the current song (highlighted), then the
-/// songs to come. Nothing disappears as songs play; the list scrolls to
-/// keep the current song in view. [n] counts the songs still to come.
+/// played songs, the current song (highlighted), then the songs to come.
+/// [n] counts the songs to come.
 ///
-/// The edit button turns on editing: songs still to come can be moved
-/// (long-press, then drag) or removed with ×.
+/// Editing: long-press and drag to move any song; × removes any song but
+/// the playing one.
 ///
 /// The queue is a list of paths; a tile loads its song when it is built
 /// (see `PlaybackBloc.songs`), so a whole library queue stays cheap.
@@ -92,9 +91,10 @@ class _PlayingNextState extends State<PlayingNext> {
         final upcoming = paths.length - current - 1;
         final count = upcoming.toString().padLeft(2, '0');
         _scrollToCurrent(current);
-        // Nothing left to edit: editing ends (and stays off when songs are
-        // queued again).
-        if (upcoming == 0) _editing = false;
+        // Songs that can be removed: all but the playing one.
+        final removable = paths.length - (current >= 0 ? 1 : 0);
+        // Nothing to remove: editing ends.
+        if (removable == 0) _editing = false;
         final editing = _editing;
 
         return Column(
@@ -109,7 +109,7 @@ class _PlayingNextState extends State<PlayingNext> {
                   Text(l10n.playingNext.toUpperCase(), style: headerStyle),
                   const Spacer(),
                   Text('[$count]', style: headerStyle),
-                  if (upcoming > 0) ...[
+                  if (removable > 0) ...[
                     const SizedBox(width: 8),
                     Semantics(
                       label: editing ? l10n.doneEditing : l10n.editQueue,
@@ -162,11 +162,18 @@ class _PlayingNextState extends State<PlayingNext> {
                       itemCount: paths.length,
                       separatorBuilder: (_, _) =>
                           const SizedBox(width: PlayingNext._gap),
-                      itemBuilder: (context, index) => _UpNextTile(
-                        path: paths[index],
-                        isCurrent: index == current,
-                        isPlayed: index < current,
-                      ),
+                      itemBuilder: (context, index) {
+                        // Index in playNext, which follows the current song.
+                        final queued = index - current - 1;
+                        return _UpNextTile(
+                          path: paths[index],
+                          isCurrent: index == current,
+                          queueIndex:
+                              queued >= 0 && queued < state.playNext.length
+                              ? queued
+                              : null,
+                        );
+                      },
                     ),
             ),
           ],
@@ -176,9 +183,7 @@ class _PlayingNextState extends State<PlayingNext> {
   }
 }
 
-/// The queue while editing: songs still to come can be moved (long-press,
-/// then drag, anywhere after the current song) and removed. Played songs
-/// and the current song stay put. A long press leaves swipes to scrolling.
+/// The queue while editing: drag (after a long press) to move, × to remove.
 class _EditableQueue extends StatelessWidget {
   const _EditableQueue({
     required this.controller,
@@ -192,15 +197,8 @@ class _EditableQueue extends StatelessWidget {
   /// Index of the current song in [paths]; -1 when nothing plays.
   final int current;
 
-  /// Position in [PlaybackState.upNext] of the song at [index] in [paths].
-  int _upNextIndex(int index) => index - current - 1;
-
   void _onReorder(BuildContext context, int from, int to) {
-    if (from <= current) return;
-    final target = to <= current ? current + 1 : to;
-    context.read<PlaybackBloc>().add(
-      PlaybackQueueMoved(_upNextIndex(from), _upNextIndex(target)),
-    );
+    context.read<PlaybackBloc>().add(PlaybackQueueMovedTo(from, to));
   }
 
   @override
@@ -217,24 +215,22 @@ class _EditableQueue extends StatelessWidget {
           Material(type: MaterialType.transparency, child: child),
       itemBuilder: (context, index) {
         final path = paths[index];
-        final upcoming = index > current;
+        final isCurrent = index == current;
         final tile = _UpNextTile(
           path: path,
-          isCurrent: index == current,
-          isPlayed: index < current,
+          isCurrent: isCurrent,
           editing: true,
-          onRemove: upcoming
-              ? () => context.read<PlaybackBloc>().add(
-                  PlaybackQueueRemoved(_upNextIndex(index)),
-                )
-              : null,
+          // The playing song can't be removed.
+          onRemove: isCurrent
+              ? null
+              : () => context.read<PlaybackBloc>().add(
+                  PlaybackQueueRemovedAt(index),
+                ),
         );
         return Padding(
           key: ValueKey('playing_next_edit_${index}_$path'),
           padding: const EdgeInsets.only(right: PlayingNext._gap),
-          child: upcoming
-              ? ReorderableDelayedDragStartListener(index: index, child: tile)
-              : tile,
+          child: ReorderableDelayedDragStartListener(index: index, child: tile),
         );
       },
     );
@@ -247,18 +243,18 @@ class _UpNextTile extends StatefulWidget {
   const _UpNextTile({
     required this.path,
     this.isCurrent = false,
-    this.isPlayed = false,
     this.editing = false,
     this.onRemove,
+    this.queueIndex,
   });
 
   final String path;
 
+  /// Index in [PlaybackState.playNext] for a "play next" song.
+  final int? queueIndex;
+
   /// The song playing now: accent border and title.
   final bool isCurrent;
-
-  /// Already played: dimmed.
-  final bool isPlayed;
 
   /// Editing the queue: tapping does not play.
   final bool editing;
@@ -297,6 +293,12 @@ class _UpNextTileState extends State<_UpNextTile> {
     });
   }
 
+  /// A "play next" song plays from the queue; any other song directly.
+  PlaybackEvent _playEvent(SongModel? song) {
+    if (widget.queueIndex case final index?) return PlaybackPlayQueued(index);
+    return song != null ? PlaybackPlay(song) : PlaybackPlayPath(widget.path);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -306,81 +308,67 @@ class _UpNextTileState extends State<_UpNextTile> {
     final isCurrent = widget.isCurrent;
     final editing = widget.editing;
 
-    return Opacity(
-      opacity: widget.isPlayed ? 0.4 : 1,
-      child: GestureDetector(
-        key: ValueKey('playing_next_${widget.path}'),
-        behavior: HitTestBehavior.opaque,
-        // Tapping the current song does nothing; any other song plays.
-        onTap: isCurrent || editing
-            ? null
-            : () => context.read<PlaybackBloc>().add(
-                song != null
-                    ? PlaybackPlay(song)
-                    : PlaybackPlayPath(widget.path),
-              ),
-        child: SizedBox(
-          width: size,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                foregroundDecoration: isCurrent
-                    ? BoxDecoration(
-                        border: Border.all(
-                          color: colorScheme.primary,
-                          width: 2,
-                        ),
-                        borderRadius: BorderRadius.circular(2),
-                      )
-                    : null,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(2),
-                  child: SizedBox.square(
-                    dimension: size,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        _Artwork(song: song),
-                        if (widget.onRemove case final remove?)
-                          Positioned(
-                            top: -4,
-                            right: -4,
-                            child: _RemoveButton(
-                              key: ValueKey(
-                                'playing_next_remove_${widget.path}',
-                              ),
-                              onPressed: remove,
-                            ),
+    return GestureDetector(
+      key: ValueKey('playing_next_${widget.path}'),
+      behavior: HitTestBehavior.opaque,
+      // Tapping the current song does nothing; any other song plays.
+      onTap: isCurrent || editing
+          ? null
+          : () => context.read<PlaybackBloc>().add(_playEvent(song)),
+      child: SizedBox(
+        width: size,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              foregroundDecoration: isCurrent
+                  ? BoxDecoration(
+                      border: Border.all(color: colorScheme.primary, width: 2),
+                      borderRadius: BorderRadius.circular(2),
+                    )
+                  : null,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: SizedBox.square(
+                  dimension: size,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _Artwork(song: song),
+                      if (widget.onRemove case final remove?)
+                        Positioned(
+                          top: -4,
+                          right: -4,
+                          child: _RemoveButton(
+                            key: ValueKey('playing_next_remove_${widget.path}'),
+                            onPressed: remove,
                           ),
-                      ],
-                    ),
+                        ),
+                    ],
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                song?.title ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: isCurrent
-                      ? colorScheme.primary
-                      : colorScheme.onSurface,
-                ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              song?.title ?? '',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: isCurrent ? colorScheme.primary : colorScheme.onSurface,
               ),
-              const SizedBox(height: 6),
-              Text(
-                song?.artist ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontSize: 12,
-                  color: colorScheme.onSurfaceVariant,
-                ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              song?.artist ?? '',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 12,
+                color: colorScheme.onSurfaceVariant,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

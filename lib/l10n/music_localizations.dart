@@ -328,6 +328,12 @@ abstract class AppLocalizations {
   /// **'This song is already in queue'**
   String get alreadyInQueue;
 
+  /// No description provided for @alreadyInPlaylist.
+  ///
+  /// In en, this message translates to:
+  /// **'This song is already in the playlist'**
+  String get alreadyInPlaylist;
+
   /// No description provided for @sortBy.
   ///
   /// In en, this message translates to:

@@ -88,6 +88,21 @@ class MusicApp extends StatelessWidget {
 
   static final _navigatorKey = GlobalKey<NavigatorState>();
 
+  /// Applies a zoom page transition to all platforms, using the theme's
+  /// surface container color as the transition background.
+  static ThemeData _withPageTransitions(ThemeData base) {
+    final transition = ZoomPageTransitionsBuilder(
+      backgroundColor: base.colorScheme.surfaceContainerLowest,
+    );
+    return base.copyWith(
+      pageTransitionsTheme: PageTransitionsTheme(
+        builders: {
+          for (final platform in TargetPlatform.values) platform: transition,
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Space, ←/→, Ctrl+←/→ and Esc on every screen.
@@ -95,7 +110,7 @@ class MusicApp extends StatelessWidget {
       navigatorKey: _navigatorKey,
       child: MechanixTheme(
         builder: (context, theme, child) {
-          final darkTheme = theme.dark;
+          final darkTheme = _withPageTransitions(theme.dark);
 
           return MaterialApp(
             navigatorKey: _navigatorKey,

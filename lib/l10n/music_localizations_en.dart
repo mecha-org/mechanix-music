@@ -126,6 +126,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get alreadyInQueue => 'This song is already in queue';
 
   @override
+  String get alreadyInPlaylist => 'This song is already in the playlist';
+
+  @override
   String get sortBy => 'Sort by';
 
   @override

@@ -82,26 +82,44 @@ void main() {
   Finder removeButton(int song) =>
       find.byKey(ValueKey('playing_next_remove_${songs[song].path}'));
 
-  testWidgets('only songs to come can be removed', (tester) async {
+  testWidgets('every song but the playing one can be removed', (
+    tester,
+  ) async {
     await pumpPlayingNext(tester);
     expect(removeButton(2), findsNothing);
 
     await startEditing(tester);
 
-    expect(removeButton(0), findsNothing); // played
+    expect(removeButton(0), findsOneWidget); // played
     expect(removeButton(1), findsNothing); // playing
-    expect(removeButton(2), findsOneWidget);
+    expect(removeButton(2), findsOneWidget); // to come
   });
 
-  testWidgets('× removes that song from what comes next', (tester) async {
+  testWidgets('× removes the song at its position in the queue', (
+    tester,
+  ) async {
     await pumpPlayingNext(tester);
     await startEditing(tester);
 
     await tester.tap(removeButton(3));
     await tester.pump();
+    await tester.tap(removeButton(0)); // a played song
+    await tester.pump();
 
-    // Up next is 2, 3, 4: song 3 is at 1.
-    verify(() => bloc.add(const PlaybackQueueRemoved(1))).called(1);
+    verify(() => bloc.add(const PlaybackQueueRemovedAt(3))).called(1);
+    verify(() => bloc.add(const PlaybackQueueRemovedAt(0))).called(1);
+  });
+
+  testWidgets('played songs are not dimmed', (tester) async {
+    await pumpPlayingNext(tester);
+
+    expect(
+      find.ancestor(
+        of: find.byKey(ValueKey('playing_next_${songs[0].path}')),
+        matching: find.byWidgetPredicate((w) => w is Opacity && w.opacity < 1),
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('× can be reached and pressed with the keyboard', (
@@ -131,11 +149,11 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
 
-    // The first × is song 2's, first to come.
-    verify(() => bloc.add(const PlaybackQueueRemoved(0))).called(1);
+    // The first × is song 0's, the played song.
+    verify(() => bloc.add(const PlaybackQueueRemovedAt(0))).called(1);
   });
 
-  testWidgets('drops map to positions in what comes next', (tester) async {
+  testWidgets('drops map to positions in the whole queue', (tester) async {
     await pumpPlayingNext(tester);
     await startEditing(tester);
     final list = tester.widget<ReorderableListView>(
@@ -143,28 +161,36 @@ void main() {
     );
 
     // Positions in the whole list: 0 played, 1 playing, 2..4 to come.
-    list.onReorderItem!(4, 2); // song 4 to the front of what comes next
-    list.onReorderItem!(2, 3);
-    list.onReorderItem!(3, 0); // dropped on a played song: first to come
-    list.onReorderItem!(0, 3); // a played song can't move
+    list.onReorderItem!(4, 2); // a song to come
+    list.onReorderItem!(0, 3); // a played song
+    list.onReorderItem!(1, 4); // the playing song
 
     final added = verify(() => bloc.add(captureAny())).captured;
-    expect(added.whereType<PlaybackQueueMoved>(), const [
-      PlaybackQueueMoved(2, 0),
-      PlaybackQueueMoved(0, 1),
-      PlaybackQueueMoved(1, 0),
+    expect(added.whereType<PlaybackQueueMovedTo>(), const [
+      PlaybackQueueMovedTo(4, 2),
+      PlaybackQueueMovedTo(0, 3),
+      PlaybackQueueMovedTo(1, 4),
     ]);
   });
 
-  testWidgets('editing ends when nothing is left to come', (tester) async {
+  testWidgets('editing ends when only the playing song is left', (
+    tester,
+  ) async {
     await pumpPlayingNext(tester);
     await startEditing(tester);
     expect(removeButton(2), findsOneWidget);
 
-    // The last song plays: nothing to edit.
-    states.add(playing(4));
+    // Only the playing song is left: nothing to remove.
+    states.add(
+      PlaybackState(
+        status: PlaybackStatus.playing,
+        song: songs[4],
+        order: [songs[4].path],
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('playing_next_edit')), findsNothing);
+    expect(removeButton(4), findsNothing);
 
     // Songs to come again: not editing until asked.
     states.add(playing(1));
@@ -217,5 +243,24 @@ void main() {
     await tester.pump();
 
     verify(() => bloc.add(PlaybackPlay(songs[2]))).called(1);
+  });
+
+  testWidgets('tapping a "play next" song plays it from the queue', (
+    tester,
+  ) async {
+    // Playing 1, song 4 queued to play next: it comes right after song 1.
+    whenListen(
+      bloc,
+      states.stream,
+      initialState: playing(1).copyWith(playNext: [songs[4].path]),
+    );
+    await pumpPlayingNext(tester);
+
+    await tester.tap(
+      find.byKey(ValueKey('playing_next_${songs[4].path}')).first,
+    );
+    await tester.pump();
+
+    verify(() => bloc.add(const PlaybackPlayQueued(0))).called(1);
   });
 }
