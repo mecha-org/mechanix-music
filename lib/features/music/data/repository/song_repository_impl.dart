@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' as math;
 
 import 'package:mechanix_music/core/exceptions/app_exceptions.dart';
+import 'package:mechanix_music/core/services/artwork_store.dart';
 import 'package:mechanix_music/core/services/file_scanner_service.dart';
 import 'package:mechanix_music/core/utils/app_logger.dart';
 import 'package:mechanix_music/core/utils/constants.dart';
@@ -14,6 +14,7 @@ import 'package:mechanix_music/features/music/data/models/song_change.dart';
 import 'package:mechanix_music/features/music/data/models/song_model.dart';
 import 'package:mechanix_music/features/music/data/repository/song_repository.dart';
 import 'package:mechanix_music/features/music/data/services/favourites_store.dart';
+import 'package:mechanix_music/features/music/data/services/library_scan.dart';
 import 'package:mechanix_music/features/music/data/services/song_index.dart';
 import 'package:mechanix_music/features/music/data/services/tantivy_song_index.dart';
 import 'package:path/path.dart' as p;
@@ -26,6 +27,7 @@ class SongRepositoryImpl extends SongRepository {
     SongIndex? songIndex,
     FavouritesStore? favouritesStore,
     String Function()? musicDirectoryProvider,
+    this.artworkStore,
   }) : _fileScannerService = fileScannerService ?? FileScannerService(),
        // An injected scanner (tests) cannot be sent to another isolate.
        _scanInIsolate = fileScannerService == null,
@@ -41,6 +43,9 @@ class SongRepositoryImpl extends SongRepository {
   final SongIndex _index;
   final FavouritesStore _favourites;
   final String Function() _musicDirectoryProvider;
+
+  /// When set, unused covers are deleted after each library sync.
+  final ArtworkStore? artworkStore;
 
   /// Favourite song paths, kept in sync via [FavouritesStore.changes].
   Set<String>? _favouritePaths;
@@ -87,6 +92,15 @@ class SongRepositoryImpl extends SongRepository {
   @override
   Stream<void> get onLibraryChanged => _onLibraryChanged.stream;
 
+  final _onLibrarySynced = StreamController<void>.broadcast();
+
+  @override
+  Stream<void> get onLibrarySynced => _onLibrarySynced.stream;
+
+  void _librarySynced() {
+    if (!_onLibrarySynced.isClosed) _onLibrarySynced.add(null);
+  }
+
   void _libraryChanged() {
     if (!_onLibraryChanged.isClosed) _onLibraryChanged.add(null);
   }
@@ -115,8 +129,7 @@ class SongRepositoryImpl extends SongRepository {
     _favouritePaths = (await _favourites.paths()).toSet();
   }
 
-  /// Whether [path] is under the music folder and not hidden. Other songs
-  /// count as external.
+  /// Whether [path] is under the music folder and not hidden.
   bool _isInMusicDir(String path) {
     final musicDir = _musicDirectoryProvider();
     if (!p.isWithin(musicDir, path)) return false;
@@ -128,41 +141,12 @@ class SongRepositoryImpl extends SongRepository {
   /// Whether [path] is an audio file the scan would pick up.
   bool _isScannedFile(String path) => isAudioFile(path) && _isInMusicDir(path);
 
-  /// Folders and audio files under [root], skipping hidden entries,
-  /// symlinked folders and unreadable folders. Each folder is yielded
-  /// before it is listed, so it can be watched first.
-  Stream<FileSystemEntity> _walk(String root) async* {
-    final pending = [Directory(root)];
-    while (pending.isNotEmpty) {
-      final dir = pending.removeLast();
-      yield dir;
-
-      final List<FileSystemEntity> entities;
-      try {
-        entities = await dir.list(followLinks: false).toList();
-      } on FileSystemException catch (e) {
-        AppLogger.e('[SongRepository] Skipping unreadable folder: $e');
-        continue;
-      }
-      for (final entity in entities) {
-        if (_isHidden(p.basename(entity.path))) continue;
-        if (entity is Directory) {
-          pending.add(entity);
-        } else if (isAudioFile(entity.path)) {
-          if (entity is File) {
-            yield entity;
-          } else if (await FileSystemEntity.isFile(entity.path)) {
-            yield File(entity.path); // a symlink to an audio file
-          }
-        }
-      }
-    }
-  }
+  /// Folders and audio files under [root] (see [walkMusicFolder]).
+  Stream<FileSystemEntity> _walk(String root) => walkMusicFolder(root);
 
   /// Fills in the fields that are not stored in the index.
   SongModel _decorate(SongModel song) => song
-    ..isFavourite = _favouritePaths?.contains(song.path) ?? false
-    ..isExternal = !_isInMusicDir(song.path);
+    ..isFavourite = _favouritePaths?.contains(song.path) ?? false;
 
   List<SongModel> _decorateAll(List<SongModel> songs) =>
       songs.map(_decorate).toList();
@@ -176,6 +160,11 @@ class SongRepositoryImpl extends SongRepository {
       song.mtime = stat.modified.millisecondsSinceEpoch;
       song.size = stat.size;
     }
+    return _stamp(song, found: found);
+  }
+
+  /// Sets [song]'s scan time, and a new song's date added.
+  SongModel _stamp(SongModel song, {bool found = true}) {
     final now = DateTime.now().toUtc();
     song.lastScannedAt = now;
     if (song.addedAt == null) {
@@ -191,7 +180,7 @@ class SongRepositoryImpl extends SongRepository {
   }
 
   /// Keeps the id and date added of [old].
-  static void _keepIdentity(SongModel song, SongModel old) => song
+  static SongModel _keepIdentity(SongModel song, SongModel old) => song
     ..id = old.id
     ..addedAt = old.addedAt;
 
@@ -237,6 +226,7 @@ class SongRepositoryImpl extends SongRepository {
     await _onSongMoved.close();
     await _onScanProgress.close();
     await _onLibraryChanged.close();
+    await _onLibrarySynced.close();
     await _index.close();
     _opening = null;
     _favouritePaths = null;
@@ -248,54 +238,39 @@ class SongRepositoryImpl extends SongRepository {
       await ensureOpen();
       final musicDir = _musicDirectoryProvider();
       final stored = {
-        for (final state in await _index.getScanStates()) state.path: state,
+        for (final state in await _index.getScanStates())
+          state.path: (state.mtime, state.size),
       };
 
-      // 1. Compare files on disk with the index (mtime + size).
-      final folders = <String>[];
-      final diskPaths = <String>{};
-      final newOrModified = <String>[];
-      final dir = Directory(musicDir);
-      if (await dir.exists()) {
-        await for (final entity in _walk(musicDir)) {
-          if (entity is Directory) {
-            folders.add(entity.path);
-            continue;
-          }
-          final path = entity.path;
-          diskPaths.add(path);
-
-          final state = stored[path];
-          if (state == null) {
-            newOrModified.add(path);
-            continue;
-          }
-          final stat = await entity.stat();
-          if (stat.modified.millisecondsSinceEpoch != state.mtime ||
-              stat.size != state.size) {
-            newOrModified.add(path);
-          }
-        }
+      // 1. Compare the music folder with the index and read changed files:
+      // on a scan isolate, or here with an injected scanner (tests).
+      final scan = StreamIterator(
+        _scanInIsolate
+            ? scanLibraryInIsolate(musicDir, stored)
+            : scanLibrary(musicDir, stored, scanner: _fileScannerService),
+      );
+      final ScanFound found;
+      try {
+        if (!await scan.moveNext()) throw StateError('The scan sent nothing');
+        found = scan.current as ScanFound;
+      } catch (_) {
+        await scan.cancel();
+        rethrow;
       }
+      final folders = found.folders;
 
-      // 2. Drop songs whose file is gone.
-      final toRemove = <String>[];
-      for (final path in stored.keys) {
-        if (_isInMusicDir(path)) {
-          if (!diskPaths.contains(path)) toRemove.add(path);
-          continue;
-        }
-        try {
-          if (!await File(path).exists()) toRemove.add(path);
-        } catch (e) {
-          AppLogger.e('Error checking existence of custom song $path: $e');
-          toRemove.add(path);
-        }
-      }
+      // 2. Songs not in the music folder are dropped.
+      final toRemove = [
+        for (final path in stored.keys)
+          if (!found.files.contains(path)) path,
+      ];
 
-      if (toRemove.isEmpty && newOrModified.isEmpty) {
+      if (toRemove.isEmpty && found.changed.isEmpty) {
+        await scan.cancel();
         AppLogger.i('[SongRepository] Library is up to date for $musicDir');
         _startWatcher(folders);
+        _librarySynced();
+        unawaited(_removeUnusedCovers());
         return false;
       }
 
@@ -306,31 +281,35 @@ class SongRepositoryImpl extends SongRepository {
         if (!_onSongsRemoved.isClosed) _onSongsRemoved.add(toRemove);
       }
 
-      // 4. Read tags off the UI isolate and save in batches.
+      // 4. Save the songs as their batches arrive.
       var updatedCount = 0;
-      final total = newOrModified.length;
+      var done = 0;
+      final total = found.changed.length;
       if (total > 0) _reportScan(ScanProgress(done: 0, total: total));
-      for (
-        var start = 0;
-        start < newOrModified.length;
-        start += Constants.scanBatchSize
-      ) {
-        final batch = newOrModified.sublist(
-          start,
-          math.min(start + Constants.scanBatchSize, newOrModified.length),
-        );
-        final previous = {
-          for (final song in await _index.getByPaths(batch)) song.path: song,
-        };
-        final updated = <SongModel>[];
-        for (final song in await _scan(batch)) {
-          if (previous[song.path] case final old?) _keepIdentity(song, old);
-          updated.add(await _withFileStat(song));
+      try {
+        while (await scan.moveNext()) {
+          final batch = scan.current as ScanBatch;
+          final previous = {
+            for (final song in await _index.getByPaths([
+              for (final song in batch.songs) song.path,
+            ]))
+              song.path: song,
+          };
+          final updated = [
+            for (final song in batch.songs)
+              _stamp(switch (previous[song.path]) {
+                final old? => _keepIdentity(song, old),
+                null => song,
+              }),
+          ];
+          await _index.upsert(updated);
+          _libraryChanged();
+          updatedCount += updated.length;
+          done += batch.read;
+          _reportScan(ScanProgress(done: done, total: total));
         }
-        await _index.upsert(updated);
-        _libraryChanged();
-        updatedCount += updated.length;
-        _reportScan(ScanProgress(done: start + batch.length, total: total));
+      } finally {
+        await scan.cancel();
       }
       if (total > 0) _reportScan(null);
 
@@ -339,6 +318,8 @@ class SongRepositoryImpl extends SongRepository {
         '$updatedCount added/updated, ${toRemove.length} removed',
       );
       _startWatcher(folders);
+      _librarySynced();
+      unawaited(_removeUnusedCovers());
       return true;
     } on AppAlreadyRunningException catch (_) {
       rethrow;
@@ -398,44 +379,6 @@ class SongRepositoryImpl extends SongRepository {
   Future<List<String>> getSongPaths({SongSort sort = SongSort.title}) async {
     await ensureOpen();
     return _index.listPaths(sort: sort);
-  }
-
-  @override
-  Future<void> addSongsByPaths(List<String> paths) async {
-    if (paths.isEmpty) return;
-    await ensureOpen();
-
-    final unique = paths.toSet().toList();
-    final existing = {
-      for (final song in await _index.getByPaths(unique)) song.path,
-    };
-    final newPaths = unique.where((p) => !existing.contains(p)).toList();
-
-    AppLogger.i(
-      '[SongRepository] ${existing.length} already in library, '
-      '${newPaths.length} to import',
-    );
-
-    final added = <SongModel>[];
-    for (final path in newPaths) {
-      try {
-        final song = await _fileScannerService.buildSongModel(path);
-        if (song == null) {
-          AppLogger.i('[SongRepository] Could not build model for: $path');
-          continue;
-        }
-        added.add(_decorate(await _withFileStat(song)));
-      } catch (e) {
-        AppLogger.e('[SongRepository] addSongsByPaths failed for $path: $e');
-      }
-    }
-
-    await _index.upsert(added);
-    if (added.isNotEmpty) _libraryChanged();
-    for (final song in added) {
-      AppLogger.i('[SongRepository] Added to library: ${song.title}');
-      _onSongChanged.add(SongChange(type: SongChangeType.upsert, song: song));
-    }
   }
 
   @override
@@ -798,6 +741,31 @@ class SongRepositoryImpl extends SongRepository {
     });
   }
 
+  /// Deletes covers no library song uses. Errors are only logged.
+  Future<void> _removeUnusedCovers() async {
+    final store = artworkStore;
+    if (store == null) return;
+    try {
+      final inUse = <String>{};
+      const pageSize = 500;
+      String? after;
+      while (true) {
+        final page = await _index.getPage(afterPath: after, limit: pageSize);
+        for (final song in page) {
+          if (song.artworkKey case final key?) inUse.add(key);
+        }
+        if (page.length < pageSize) break;
+        after = page.last.path;
+      }
+      final removed = await store.removeUnused(inUse);
+      if (removed > 0) {
+        AppLogger.i('[SongRepository] Removed $removed unused cover(s)');
+      }
+    } catch (e) {
+      AppLogger.e('[SongRepository] Removing unused covers failed: $e');
+    }
+  }
+
   Future<void> _onUpsert(String path) async {
     try {
       final song = await _fileScannerService.buildSongModel(path);
@@ -860,10 +828,5 @@ class SongRepositoryImpl extends SongRepository {
     } catch (e) {
       AppLogger.e('[FileWatcher] Move failed $oldPath → $newPath: $e');
     }
-  }
-
-  bool isAudioFile(String path) {
-    final lower = path.toLowerCase();
-    return Constants.audioExt.any((ext) => lower.endsWith(ext));
   }
 }

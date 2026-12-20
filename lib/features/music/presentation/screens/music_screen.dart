@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
@@ -29,8 +31,12 @@ class _MusicScreenState extends State<MusicScreen> {
   MusicTab _currentTab = MusicTab.player;
 
   /// Saves the playback session when the app is hidden or asked to close,
-  /// where the platform reports it (it is also saved while playing).
+  /// where the platform reports it.
   late final AppLifecycleListener _lifecycle;
+
+  /// On SIGTERM or SIGINT: save the session, then exit.
+  final _exitSignals = <StreamSubscription<ProcessSignal>>[];
+  bool _exiting = false;
 
   @override
   void initState() {
@@ -43,10 +49,28 @@ class _MusicScreenState extends State<MusicScreen> {
         return AppExitResponse.exit;
       },
     );
+    if (Platform.isLinux) {
+      for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigint]) {
+        _exitSignals.add(signal.watch().listen((_) => _saveAndExit(playback)));
+      }
+    }
+  }
+
+  Future<void> _saveAndExit(PlaybackBloc playback) async {
+    if (_exiting) return;
+    _exiting = true;
+    try {
+      await playback.saveSession();
+    } finally {
+      exit(0);
+    }
   }
 
   @override
   void dispose() {
+    for (final subscription in _exitSignals) {
+      subscription.cancel();
+    }
     _lifecycle.dispose();
     super.dispose();
   }

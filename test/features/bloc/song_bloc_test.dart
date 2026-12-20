@@ -577,48 +577,6 @@ void main() {
     );
   });
 
-  group('SongAddByPaths', () {
-    blocTest<SongBloc, SongState>(
-      'delegates to the repository and emits no state',
-      setUp: () {
-        when(() => repository.addSongsByPaths(any())).thenAnswer((_) async {});
-      },
-      build: buildBloc,
-      act: (bloc) => bloc.add(const SongAddByPaths(['/x.mp3', '/y.mp3'])),
-      expect: () => const <SongState>[],
-      verify: (_) {
-        verify(
-          () => repository.addSongsByPaths(['/x.mp3', '/y.mp3']),
-        ).called(1);
-      },
-    );
-
-    blocTest<SongBloc, SongState>(
-      'does not call the repository for an empty path list',
-      build: buildBloc,
-      act: (bloc) => bloc.add(const SongAddByPaths([])),
-      expect: () => const <SongState>[],
-      verify: (_) {
-        verifyNever(() => repository.addSongsByPaths(any()));
-      },
-    );
-
-    blocTest<SongBloc, SongState>(
-      'swallows repository errors without emitting SongError',
-      setUp: () {
-        when(
-          () => repository.addSongsByPaths(any()),
-        ).thenThrow(Exception('import failed'));
-      },
-      build: buildBloc,
-      act: (bloc) => bloc.add(const SongAddByPaths(['/x.mp3'])),
-      expect: () => const <SongState>[],
-      verify: (_) {
-        verify(() => repository.addSongsByPaths(['/x.mp3'])).called(1);
-      },
-    );
-  });
-
   group('repository onSongChanged subscription', () {
     blocTest<SongBloc, SongState>(
       'applies an upsert pushed from the repository stream',

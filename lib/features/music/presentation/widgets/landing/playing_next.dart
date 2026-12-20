@@ -414,7 +414,7 @@ class _Artwork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bytes = ArtworkCache.decode(song?.artworkBase64);
+    final cover = Artwork.image(song?.artworkKey);
     final cacheSize =
         (PlayingNext.artworkSize * MediaQuery.devicePixelRatioOf(context))
             .ceil();
@@ -433,11 +433,11 @@ class _Artwork extends StatelessWidget {
       ),
     );
 
-    if (bytes == null) return placeholder;
+    if (cover == null) return placeholder;
 
     return Image(
       image: ResizeImage(
-        MemoryImage(bytes),
+        cover,
         width: cacheSize,
         height: cacheSize,
         policy: ResizeImagePolicy.fit,

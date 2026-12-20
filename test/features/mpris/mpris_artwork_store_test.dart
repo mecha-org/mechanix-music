@@ -1,61 +1,55 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mechanix_music/core/services/artwork_store.dart';
 import 'package:mechanix_music/features/mpris/data/mpris_artwork_store.dart';
 import 'package:mechanix_music/features/music/data/models/song_model.dart';
 
 // The 8-byte PNG signature is enough for the store; it doesn't decode.
-final _png = base64Encode([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+const _png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
 SongModel song(String id, {String? artwork}) => SongModel(
   id: id,
   path: '/music/$id.mp3',
   title: id,
   artist: 'a',
-  artworkBase64: artwork,
+  artworkKey: artwork,
 );
 
 void main() {
   late Directory directory;
+  late ArtworkStore covers;
+  late FileMprisArtworkStore store;
 
   setUp(() {
     directory = Directory.systemTemp.createTempSync('mpris_art_test');
+    covers = ArtworkStore(directory: directory);
+    store = FileMprisArtworkStore(store: covers);
   });
 
   tearDown(() {
     if (directory.existsSync()) directory.deleteSync(recursive: true);
   });
 
-  test('writes the artwork and returns a file URI', () {
-    final store = FileMprisArtworkStore(directory: directory);
+  test("gives the song's cover file", () async {
+    final key = await covers.save(_png);
 
-    final uri = store.uriFor(song('1', artwork: _png))!;
+    final uri = store.uriFor(song('1', artwork: key))!;
 
     expect(uri.scheme, 'file');
     expect(uri.path, endsWith('.png'));
-    expect(File.fromUri(uri).readAsBytesSync(), base64Decode(_png));
-  });
-
-  test('returns the same URI for the same song', () {
-    final store = FileMprisArtworkStore(directory: directory);
-    final s = song('1', artwork: _png);
-    expect(store.uriFor(s), store.uriFor(s));
+    expect(File.fromUri(uri).readAsBytesSync(), _png);
   });
 
   test('songs without artwork give null', () {
-    final store = FileMprisArtworkStore(directory: directory);
     expect(store.uriFor(song('1')), isNull);
     expect(store.uriFor(song('2', artwork: '')), isNull);
   });
 
-  test('keeps only the most recent files', () {
-    final store = FileMprisArtworkStore(directory: directory, maxFiles: 1);
+  test('a cover file that is gone gives null', () async {
+    final key = await covers.save(_png);
+    covers.fileFor(key!).deleteSync();
 
-    final first = store.uriFor(song('1', artwork: _png))!;
-    final second = store.uriFor(song('2', artwork: _png))!;
-
-    expect(File.fromUri(first).existsSync(), isFalse);
-    expect(File.fromUri(second).existsSync(), isTrue);
+    expect(store.uriFor(song('1', artwork: key)), isNull);
   });
 }

@@ -118,9 +118,6 @@ void main() {
       expect(SongSyncCompleted(), SongSyncCompleted());
       expect(SongUpsert(song).props, [song]);
       expect(SongDelete(song).props, [song]);
-      expect(SongAddByPaths(['/1.mp3']).props, [
-        ['/1.mp3'],
-      ]);
       expect(SongToggleFavourite(song), SongToggleFavourite(song));
       expect(SongToggleFavourite(song), isNot(SongToggleFavourite(other)));
     });

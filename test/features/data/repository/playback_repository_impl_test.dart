@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -233,11 +234,11 @@ void main() {
   });
 
   group('stream getters', () {
-    test('onPositionChanged forwards the player stream', () {
+    test('onPositionChanged forwards the player positions', () {
       final stream = Stream<Duration>.value(const Duration(seconds: 1));
       when(() => player.onPositionChanged).thenAnswer((_) => stream);
 
-      expect(repository.onPositionChanged, same(stream));
+      expect(repository.onPositionChanged, emits(const Duration(seconds: 1)));
     });
 
     test('onDurationChanged forwards the player stream', () {
@@ -259,6 +260,84 @@ void main() {
       when(() => player.onSeekComplete).thenAnswer((_) => stream);
 
       expect(repository.onSeekComplete, same(stream));
+    });
+  });
+
+  group('a prepared song with a start position', () {
+    const start = Duration(seconds: 83);
+    late StreamController<Duration> positions;
+    late File file;
+
+    setUp(() async {
+      positions = StreamController<Duration>.broadcast();
+      when(() => player.onPositionChanged).thenAnswer((_) => positions.stream);
+      when(() => player.setSource(any())).thenAnswer((_) async {});
+      when(() => player.play(any())).thenAnswer((_) async {});
+      when(() => player.seek(any())).thenAnswer((_) async {});
+      when(
+        () => player.getCurrentPosition(),
+      ).thenAnswer((_) async => Duration.zero);
+      file = File('${Directory.systemTemp.path}/start_song.mp3');
+      await file.create();
+    });
+
+    tearDown(() async {
+      await positions.close();
+      if (await file.exists()) await file.delete();
+    });
+
+    test('reports the start position before it plays', () async {
+      final shown = expectLater(repository.onPositionChanged, emits(start));
+
+      await repository.prepare(file.path, position: start);
+
+      await shown;
+      expect(await repository.getCurrentPosition(), start);
+    });
+
+    test('keeps reporting it while playing, until moved there', () async {
+      await repository.prepare(file.path, position: start);
+      final shown = <Duration>[];
+      final sub = repository.onPositionChanged.listen(shown.add);
+      addTearDown(sub.cancel);
+
+      await repository.play(file.path);
+      expect(await repository.getCurrentPosition(), start);
+      verifyNever(() => player.seek(any()));
+
+      // The song runs (from 0): moved to the start, never shown at 0.
+      positions.add(Duration.zero);
+      await pumpEventQueue();
+      verify(() => player.seek(start)).called(1);
+      expect(shown, isNot(contains(Duration.zero)));
+
+      // Then the player's positions show.
+      positions.add(const Duration(seconds: 84));
+      await pumpEventQueue();
+      expect(shown.last, const Duration(seconds: 84));
+    });
+
+    test('a seek before playing changes where it starts', () async {
+      await repository.prepare(file.path, position: start);
+
+      await repository.seek(const Duration(seconds: 5));
+
+      verifyNever(() => player.seek(any()));
+      expect(await repository.getCurrentPosition(), const Duration(seconds: 5));
+    });
+
+    test('another song plays from its own start', () async {
+      final other = File('${Directory.systemTemp.path}/other_song.mp3');
+      await other.create();
+      addTearDown(other.delete);
+      await repository.prepare(file.path, position: start);
+
+      await repository.play(other.path);
+      positions.add(Duration.zero);
+      await pumpEventQueue();
+
+      verifyNever(() => player.seek(any()));
+      expect(await repository.getCurrentPosition(), Duration.zero);
     });
   });
 }

@@ -1,9 +1,9 @@
 abstract class PlaybackRepository {
   Future<void> play(String url);
 
-  /// Loads [url] without playing it, so [resume] starts it and [seek]
-  /// works before that (e.g. for a restored session).
-  Future<void> prepare(String url);
+  /// Loads [url] without playing it, to start at [position] when [play]ed.
+  /// Until then the reported position is [position]; [seek] changes it.
+  Future<void> prepare(String url, {Duration position = Duration.zero});
   Future<void> pause();
   Future<void> resume();
   Future<void> seek(Duration position);

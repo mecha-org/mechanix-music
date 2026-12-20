@@ -4,8 +4,7 @@ import 'package:mechanix_music/core/utils/enums.dart';
 ///
 /// Songs are stored in the Tantivy music index (see `TantivySongIndex`).
 /// [isFavourite] is not stored with the song: it comes from the favourites
-/// `.m3u8` playlist. [isExternal] is derived from the path (outside the
-/// music folder). [toJson]/[SongModel.fromJson] is used to pass songs
+/// `.m3u8` playlist. [toJson]/[SongModel.fromJson] is used to pass songs
 /// between isolates.
 class SongModel {
   /// Stable id of the song.
@@ -18,9 +17,8 @@ class SongModel {
   String artist;
   String? album;
   String? duration;
-  /// Cover art as base64-encoded image bytes (shown with
-  /// `ArtworkCache.image`), stored in the index as `artwork_base64`.
-  String? artworkBase64;
+  /// Cover file name in `ArtworkStore` (index field `artwork_key`).
+  String? artworkKey;
 
   /// UTC timestamp of when this song was last scanned from disk.
   DateTime lastScannedAt;
@@ -34,8 +32,6 @@ class SongModel {
   /// When the song entered the library (UTC).
   DateTime? addedAt;
 
-  bool isExternal; // If true, this song was imported from an external directory
-
   /// Whether the user added this song to their favourites.
   bool isFavourite;
 
@@ -46,12 +42,11 @@ class SongModel {
     required this.artist,
     this.album,
     this.duration,
-    this.artworkBase64,
+    this.artworkKey,
     DateTime? lastScannedAt,
     this.mtime = 0,
     this.size = 0,
     this.addedAt,
-    this.isExternal = false,
     this.isFavourite = false,
   }) : lastScannedAt = lastScannedAt ?? DateTime.now().toUtc();
 
@@ -83,12 +78,11 @@ class SongModel {
     'artist': artist,
     'album': album,
     'duration': duration,
-    'artworkBase64': artworkBase64,
+    'artworkKey': artworkKey,
     'lastScannedAt': lastScannedAt.toUtc().toIso8601String(),
     'mtime': mtime,
     'size': size,
     'addedAt': addedAt?.toUtc().toIso8601String(),
-    'isExternal': isExternal,
   };
 
   factory SongModel.fromJson(Map<String, Object?> json) => SongModel(
@@ -98,14 +92,13 @@ class SongModel {
     artist: json['artist'] as String,
     album: json['album'] as String?,
     duration: json['duration'] as String?,
-    artworkBase64: json['artworkBase64'] as String?,
+    artworkKey: json['artworkKey'] as String?,
     lastScannedAt: DateTime.tryParse(
       json['lastScannedAt'] as String? ?? '',
     )?.toUtc(),
     mtime: json['mtime'] as int? ?? 0,
     size: json['size'] as int? ?? 0,
     addedAt: DateTime.tryParse(json['addedAt'] as String? ?? '')?.toUtc(),
-    isExternal: json['isExternal'] as bool? ?? false,
   );
 }
 

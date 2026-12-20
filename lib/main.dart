@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:mechanix_music/core/services/artwork_store.dart';
 import 'package:mechanix_music/core/widgets/music_shortcuts.dart';
 import 'package:mechanix_music/l10n/music_localizations.dart';
 import 'package:mechanix_music/features/mpris/presentation/mpris_scope.dart';
@@ -32,7 +33,10 @@ void main() {
   // One favourites store: the song repository (favourite flag) and the
   // playlist repository share it.
   final favouritesStore = FavouritesStore();
-  final songRepository = SongRepositoryImpl(favouritesStore: favouritesStore);
+  final songRepository = SongRepositoryImpl(
+    favouritesStore: favouritesStore,
+    artworkStore: ArtworkStore.instance,
+  );
   final playlistRepository = PlaylistRepositoryImpl(
     songRepository: songRepository,
     favouritesStore: favouritesStore,

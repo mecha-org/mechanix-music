@@ -10,6 +10,7 @@ import 'package:mechanix_music/features/music/bloc/player/player_state.dart';
 import 'package:mechanix_music/features/music/bloc/song_bloc.dart';
 import 'package:mechanix_music/features/music/bloc/song_state.dart';
 import 'package:mechanix_music/features/music/data/models/playback_session.dart';
+import 'package:mechanix_music/features/music/data/models/scan_progress.dart';
 import 'package:mechanix_music/features/music/data/models/song_change.dart';
 import 'package:mechanix_music/features/music/data/repository/playback_repository.dart';
 import 'package:mechanix_music/features/music/data/repository/song_repository.dart';
@@ -30,6 +31,7 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
   late final StreamSubscription<List<String>> _removedSub;
   late final StreamSubscription<SongChange> _changedSub;
   late final StreamSubscription<void> _libraryChangedSub;
+  late final StreamSubscription<ScanProgress?> _scanSub;
   late final StreamSubscription<void> _completeSub;
   late final StreamSubscription<Duration> _durationSub;
 
@@ -42,6 +44,10 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
   Timer? _sleepTimer;
   Timer? _libraryRefresh;
 
+  /// During a library scan the queue is refreshed once, when it ends.
+  bool _scanning = false;
+  bool _changedWhileScanning = false;
+
   /// The All tracks sort the library queue was last read in; null until it
   /// is read.
   SongSort? _librarySort;
@@ -53,10 +59,9 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
   bool _savesSession = false;
   Timer? _queueSave;
   Timer? _playerSave;
-  Timer? _positionSave;
   SessionQueue? _savedQueue;
 
-  /// A restored song the player could not load yet: play starts it at
+  /// A restored song not started yet: play starts it at
   /// [_restoredPosition].
   bool _needsSource = false;
   Duration _restoredPosition = Duration.zero;
@@ -112,16 +117,8 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
     _listenToDurationChanged();
     // The library may be loaded already.
     if (_songBloc.state is SongLoaded) add(const PlaybackLibraryChanged());
-    if (_sessionStore != null) {
-      add(const PlaybackSessionRestore());
-      // Like every save, only once the last session is restored, so it is
-      // not overwritten first.
-      _positionSave = Timer.periodic(Constants.sessionSaveInterval, (_) {
-        if (_savesSession && state.status == PlaybackStatus.playing) {
-          _savePlayer();
-        }
-      });
-    }
+    // Saved on song, status or mode changes and on exit, not periodically.
+    if (_sessionStore != null) add(const PlaybackSessionRestore());
   }
 
   static EventTransformer<E> _sequential<E>() =>
@@ -160,7 +157,20 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
         add(const PlaybackLibraryChanged());
       }
     });
+    _scanSub = _songRepository.onScanProgress.listen((progress) {
+      final ended = _scanning && progress == null;
+      _scanning = progress != null;
+      if (ended && _changedWhileScanning) {
+        _changedWhileScanning = false;
+        _libraryRefresh?.cancel();
+        if (!isClosed) add(const PlaybackLibraryChanged());
+      }
+    });
     _libraryChangedSub = _songRepository.onLibraryChanged.listen((_) {
+      if (_scanning) {
+        _changedWhileScanning = true;
+        return;
+      }
       _libraryRefresh?.cancel();
       _libraryRefresh = Timer(Constants.queueRefreshDelay, () {
         if (!isClosed) add(const PlaybackLibraryChanged());
@@ -318,17 +328,11 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
     );
     AppLogger.i('[PlaybackBloc] Restored $path at ${player.position}');
 
-    // Ready to play at the saved position; if the player can't load it
-    // now, play loads it.
+    // Loaded now, to start at the saved position (shown until then).
     _needsSource = true;
     _restoredPosition = player.position;
     try {
-      await _repo.prepare(path);
-      // Another song may have been played meanwhile: leave it alone.
-      if (!_needsSource || state.song?.path != path) return;
-      final position = _restoredPosition; // a seek meanwhile moved it
-      if (position > Duration.zero) await _repo.seek(position);
-      _needsSource = false;
+      await _repo.prepare(path, position: player.position);
     } catch (e) {
       AppLogger.e('[PlaybackBloc] Loading the restored song failed: $e');
     }
@@ -597,7 +601,11 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
 
     // Cancel pending debounce
     _playDebounce?.cancel();
-    _needsSource = false;
+    if (_needsSource) {
+      // Another song picked: it plays from its start.
+      _needsSource = false;
+      await _repo.stop();
+    }
 
     // Stop old song immediately — no more audio, no stale duration
     if (_repo.isPlaying) await _repo.stop();
@@ -1039,14 +1047,16 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
 
     try {
       if (_needsSource) {
-        // A restored song the player couldn't load at start.
-        final position = _restoredPosition;
-        await _repo.play(state.song!.path);
+        // Loaded again in case that failed at start. The player moves it to
+        // its position once it runs; playing shows now.
+        final path = state.song!.path;
+        await _repo.prepare(path, position: _restoredPosition);
+        await _repo.play(path);
         _needsSource = false;
-        if (position > Duration.zero) await _repo.seek(position);
-      } else {
-        await _repo.resume();
+        emit(state.copyWith(status: PlaybackStatus.playing));
+        return;
       }
+      await _repo.resume();
       emit(
         state.copyWith(
           status: _repo.isPlaying
@@ -1069,8 +1079,13 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
   Future<void> _onSeek(PlaybackSeek event, Emitter<PlaybackState> emit) async {
     if (state.song == null) return;
     if (_needsSource) {
-      // Not loaded yet: play starts there.
+      // Not started yet: it starts there.
       _restoredPosition = event.position;
+      try {
+        await _repo.seek(event.position);
+      } catch (e) {
+        AppLogger.e('[PlaybackBloc] Moving the restored song failed: $e');
+      }
       return;
     }
     await _seekTo(event.position, emit);
@@ -1130,7 +1145,6 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
   @override
   Future<void> close() async {
     await saveSession();
-    _positionSave?.cancel();
     _queueSave?.cancel();
     _playerSave?.cancel();
     _playDebounce?.cancel();
@@ -1140,6 +1154,7 @@ class PlaybackBloc extends Bloc<PlaybackEvent, PlaybackState> {
     await _removedSub.cancel();
     await _changedSub.cancel();
     await _libraryChangedSub.cancel();
+    await _scanSub.cancel();
     await _completeSub.cancel();
     await _durationSub.cancel();
     await _repo.dispose();

@@ -32,7 +32,6 @@ class SongBloc extends Bloc<SongEvent, SongState> {
     on<SongLoadMore>(_onSongLoadMore);
     on<SongUpsert>(_onSongUpsert);
     on<SongDelete>(_onSongDelete);
-    on<SongAddByPaths>(_onSongAddByPaths);
     on<SongSyncCompleted>(_onSongSyncCompleted);
     on<SongToggleFavourite>(_onSongToggleFavourite);
     on<SongSortChanged>(_onSortChanged);
@@ -267,22 +266,6 @@ class SongBloc extends Bloc<SongEvent, SongState> {
     }
     if (state case final SongLoaded current) {
       emit(current.copyWith(totalCount: totalCount));
-    }
-  }
-
-  Future<void> _onSongAddByPaths(
-    SongAddByPaths event,
-    Emitter<SongState> emit,
-  ) async {
-    try {
-      if (event.paths.isEmpty) return;
-
-      AppLogger.i('[SongBloc] Adding ${event.paths.length} song(s) by path');
-
-      await songRepository.addSongsByPaths(event.paths);
-      AppLogger.i('[SongBloc] SongAddByPaths completed');
-    } catch (e) {
-      AppLogger.e('[SongBloc] SongAddByPaths failed: $e');
     }
   }
 

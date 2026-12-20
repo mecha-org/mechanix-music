@@ -36,14 +36,6 @@ final class SongDelete extends SongEvent {
   List<Object?> get props => [song];
 }
 
-final class SongAddByPaths extends SongEvent {
-  final List<String> paths;
-  const SongAddByPaths(this.paths);
-
-  @override
-  List<Object?> get props => [paths];
-}
-
 final class SongSyncCompleted extends SongEvent {
   const SongSyncCompleted();
 }

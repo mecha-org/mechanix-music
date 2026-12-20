@@ -389,7 +389,7 @@ class _AddTracksList extends StatelessWidget {
                   vertical: 16,
                 ),
                 leadingWidgets: [
-                  TrackArtwork(artworkBase64: song.artworkBase64),
+                  TrackArtwork(artworkKey: song.artworkKey),
                 ],
                 label: Text(
                   song.title,

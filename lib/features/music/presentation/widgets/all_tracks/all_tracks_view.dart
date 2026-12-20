@@ -2,11 +2,13 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:mechanix_music/core/utils/enums.dart';
 import 'package:mechanix_music/core/utils/helper.dart';
 import 'package:mechanix_music/features/music/bloc/song_bloc.dart';
 import 'package:mechanix_music/features/music/bloc/song_event.dart';
 import 'package:mechanix_music/features/music/bloc/song_state.dart';
 import 'package:mechanix_music/features/music/data/models/scan_progress.dart';
+import 'package:mechanix_music/features/music/data/models/song_model.dart';
 import 'package:mechanix_music/features/music/presentation/widgets/all_tracks/all_tracks_tile.dart';
 import 'package:mechanix_music/l10n/music_localizations.dart';
 import 'package:widgets/widgets.dart';
@@ -25,7 +27,9 @@ class AllTracksView extends StatelessWidget {
       color: theme.colorScheme.onSurfaceVariant,
     );
 
+    // Layout only: the scan status and the list select their own data.
     return BlocBuilder<SongBloc, SongState>(
+      buildWhen: (previous, current) => _layout(previous) != _layout(current),
       builder: (context, state) {
         return switch (state) {
           SongInitial() || SongLoading() => const Center(
@@ -56,7 +60,7 @@ class AllTracksView extends StatelessWidget {
           SongLoaded(:final songs, :final scan) when songs.isEmpty => Center(
             key: const ValueKey('all_tracks_empty'),
             child: scan != null
-                ? _ScanStatus(scan: scan)
+                ? const _ScanStatus()
                 : Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 32),
                     child: Text(
@@ -68,23 +72,51 @@ class AllTracksView extends StatelessWidget {
           ),
           SongLoaded(:final scan) => Column(
             children: [
-              if (scan != null) _ScanStatus(scan: scan),
-              Expanded(child: _TrackList(state: state)),
+              if (scan != null) const _ScanStatus(),
+              const Expanded(child: _TrackList()),
             ],
           ),
         };
       },
     );
   }
+
+  /// What the layout depends on.
+  static Object? _layout(SongState state) => switch (state) {
+    SongInitial() || SongLoading() => SongLoading,
+    SongError(:final errorType) => errorType,
+    SongLoaded(:final songs, :final scan) => (songs.isEmpty, scan != null),
+  };
 }
 
-class _TrackList extends StatelessWidget {
-  const _TrackList({required this.state});
+/// What the list shows.
+typedef _ListData = ({
+  List<SongModel> songs,
+  bool hasMore,
+  bool isLoadingMore,
+  SongSort sort,
+});
 
-  final SongLoaded state;
+class _TrackList extends StatelessWidget {
+  const _TrackList();
 
   @override
   Widget build(BuildContext context) {
+    return BlocSelector<SongBloc, SongState, _ListData?>(
+      selector: (state) => state is SongLoaded
+          ? (
+              songs: state.songs,
+              hasMore: state.hasMore,
+              isLoadingMore: state.isLoadingMore,
+              sort: state.sort,
+            )
+          : null,
+      builder: (context, data) =>
+          data == null ? const SizedBox.shrink() : _list(context, data),
+    );
+  }
+
+  Widget _list(BuildContext context, _ListData state) {
     final songs = state.songs;
     final showLoader = state.isLoadingMore;
 
@@ -128,12 +160,18 @@ class _TrackList extends StatelessWidget {
 
 /// Scan text over a progress bar.
 class _ScanStatus extends StatelessWidget {
-  const _ScanStatus({required this.scan});
-
-  final ScanProgress scan;
+  const _ScanStatus();
 
   @override
   Widget build(BuildContext context) {
+    return BlocSelector<SongBloc, SongState, ScanProgress?>(
+      selector: (state) => state is SongLoaded ? state.scan : null,
+      builder: (context, scan) =>
+          scan == null ? const SizedBox.shrink() : _status(context, scan),
+    );
+  }
+
+  Widget _status(BuildContext context, ScanProgress scan) {
     final theme = Theme.of(context);
     return Padding(
       key: const ValueKey('all_tracks_scan'),

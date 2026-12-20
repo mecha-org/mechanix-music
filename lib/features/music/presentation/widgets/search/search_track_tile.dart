@@ -39,7 +39,7 @@ class SearchTrackTile extends StatelessWidget {
             vertical: 10,
           ),
           leadingWidgets: [
-            TrackArtwork(artworkBase64: song.artworkBase64, highlighted: isCurrent),
+            TrackArtwork(artworkKey: song.artworkKey, highlighted: isCurrent),
           ],
           label: Text(
             song.title,

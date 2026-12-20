@@ -33,10 +33,9 @@ void main() {
         artist: 'A',
         album: 'Album',
         duration: '01:00',
-        artworkBase64: 'AAAA',
+        artworkKey: '0123abcd.jpg',
         mtime: 5,
         size: 6,
-        isExternal: true,
       );
 
       final copy = SongModel.fromJson(song.toJson());

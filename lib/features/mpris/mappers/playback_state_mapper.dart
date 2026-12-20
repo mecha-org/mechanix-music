@@ -16,9 +16,8 @@ abstract final class PlaybackStateMapper {
   /// | canGoPrevious  | `state.hasPrevious`                         |
   /// | canSeek        | song present and `songDuration > zero`      |
   ///
-  /// [artUrl] is the `file://` URI of the current song's artwork. Songs
-  /// keep artwork as base64, so the caller writes it to a file first
-  /// (see `MprisArtworkStore`) to keep this mapper free of I/O.
+  /// [artUrl] is the cover's `file://` URI, found by the caller (see
+  /// `MprisArtworkStore`), so this mapper does no I/O.
   static MprisPlayerState toMpris(PlaybackState state, {Uri? artUrl}) {
     final song = state.song;
     return MprisPlayerState(

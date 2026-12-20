@@ -38,15 +38,14 @@ class PlaylistRepositoryImpl implements PlaylistRepository {
     }
   }
 
-  /// Keeps playlists and favourites in step with the library: songs whose
-  /// file is deleted are removed and moved files keep their place. Entries
-  /// whose file was deleted while the app was closed are dropped now.
+  /// Keeps playlists and favourites to library songs: removed songs go,
+  /// moved ones follow, and after each sync songs not in the library go.
   ///
   /// Tests pass `followLibrary: false` to keep the playlists they set up.
   void _followLibrary(SongRepository songs) {
     songs.onSongsRemoved.listen(removeSongs);
     songs.onSongMoved.listen((move) => moveSong(move.from, move.to));
-    unawaited(removeMissingSongs());
+    songs.onLibrarySynced.listen((_) => removeSongsNotInLibrary());
   }
 
   final String Function() _directoryProvider;
@@ -289,19 +288,26 @@ class PlaylistRepositoryImpl implements PlaylistRepository {
   }
 
   @override
-  Future<int> removeMissingSongs() async {
+  Future<int> removeSongsNotInLibrary() async {
+    final songs = _songRepository;
+    if (songs == null) return 0;
+    final Set<String> library;
+    try {
+      library = (await songs.getSongPaths()).toSet();
+    } catch (e) {
+      // Unknown library: keep every entry.
+      AppLogger.e('[PlaylistRepository] Reading the library failed: $e');
+      return 0;
+    }
     final removed = await _serialized(
-      () => _removeSongsFromAllPlaylists((path) async {
-        try {
-          return !await File(path).exists();
-        } catch (_) {
-          return false; // Unsure: keep the entry.
-        }
-      }),
+      () => _removeSongsFromAllPlaylists(
+        (path) async => !library.contains(path),
+      ),
     );
     if (removed > 0) {
       AppLogger.i(
-        '[PlaylistRepository] Removed $removed missing song(s) from playlists',
+        '[PlaylistRepository] Removed $removed song(s) not in the library '
+        'from playlists',
       );
     }
     return removed;

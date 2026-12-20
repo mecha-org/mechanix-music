@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mechanix_music/core/exceptions/app_exceptions.dart';
+import 'package:mechanix_music/core/services/artwork_store.dart';
 import 'package:mechanix_music/core/services/file_scanner_service.dart';
 import 'package:mechanix_music/core/services/m3u8_service.dart';
 import 'package:mechanix_music/core/utils/enums.dart';
@@ -83,18 +84,8 @@ void main() {
     }
   });
 
-  SongModel makeSong(
-    String id,
-    String path,
-    String title, {
-    bool isExternal = false,
-  }) => SongModel(
-    id: id,
-    path: path,
-    title: title,
-    artist: 'artist-$id',
-    isExternal: isExternal,
-  );
+  SongModel makeSong(String id, String path, String title) =>
+      SongModel(id: id, path: path, title: title, artist: 'artist-$id');
 
   /// Lets the mocked scanner build a song for any path: id = file name,
   /// title = file name without the extension.
@@ -181,84 +172,6 @@ void main() {
       expect(songs.map((s) => s.title), ['Tagged']);
       expect(index.songs, isEmpty);
     });
-  });
-
-  group('addSongsByPaths', () {
-    test('does nothing for an empty list', () async {
-      await repository.addSongsByPaths([]);
-
-      expect(await repository.getSongCount(), 0);
-      verifyNever(() => scanner.buildSongModel(any()));
-    });
-
-    test('imports new songs and skips already-stored paths', () async {
-      index.putAll([makeSong('existing', '/existing.mp3', 'Existing')]);
-
-      when(
-        () => scanner.buildSongModel('/new.mp3'),
-      ).thenAnswer((_) async => makeSong('new', '/new.mp3', 'New Song'));
-
-      await repository.addSongsByPaths(['/existing.mp3', '/new.mp3']);
-
-      // Scanner should only be asked to build the new path.
-      verify(() => scanner.buildSongModel('/new.mp3')).called(1);
-      verifyNever(() => scanner.buildSongModel('/existing.mp3'));
-
-      final stored = index.songs.keys.toSet();
-      expect(stored, {'/existing.mp3', '/new.mp3'});
-    });
-
-    test('emits an upsert change when a song is added', () async {
-      when(
-        () => scanner.buildSongModel('/new.mp3'),
-      ).thenAnswer((_) async => makeSong('new', '/new.mp3', 'New Song'));
-
-      final changes = expectLater(
-        repository.onSongChanged,
-        emits(
-          isA<SongChange>()
-              .having((c) => c.type, 'type', SongChangeType.upsert)
-              .having((c) => c.song.path, 'path', '/new.mp3'),
-        ),
-      );
-
-      await repository.addSongsByPaths(['/new.mp3']);
-      await changes;
-    });
-
-    test('skips paths the scanner cannot build a model for', () async {
-      when(
-        () => scanner.buildSongModel('/broken.mp3'),
-      ).thenAnswer((_) async => null);
-
-      await repository.addSongsByPaths(['/broken.mp3']);
-
-      expect(await repository.getSongCount(), 0);
-      verify(() => scanner.buildSongModel('/broken.mp3')).called(1);
-    });
-
-    test(
-      'correctly marks songs as internal or external based on their path',
-      () async {
-        final internalPath = '${tempMusicDir.path}/internal.mp3';
-        final externalPath = '/some/other/dir/external.mp3';
-
-        when(() => scanner.buildSongModel(internalPath)).thenAnswer(
-          (_) async => makeSong('internal', internalPath, 'Internal'),
-        );
-        when(() => scanner.buildSongModel(externalPath)).thenAnswer(
-          (_) async => makeSong('external', externalPath, 'External'),
-        );
-
-        await repository.addSongsByPaths([internalPath, externalPath]);
-
-        final [storedInternal, storedExternal] = await repository
-            .getSongsByPaths([internalPath, externalPath]);
-
-        expect(storedInternal.isExternal, isFalse);
-        expect(storedExternal.isExternal, isTrue);
-      },
-    );
   });
 
   group('removeMissingSongs', () {
@@ -383,68 +296,86 @@ void main() {
       },
     );
 
-    test(
-      'preserves custom external songs during folder sync if they still exist on disk',
-      () async {
-        // 1. Create a dummy external file
-        final tempExternalDir = await Directory.systemTemp.createTemp(
-          'repo_test_external_',
-        );
-        final externalFilePath = '${tempExternalDir.path}/custom.mp3';
-        final externalFile = File(externalFilePath);
-        await externalFile.create();
+    test('drops songs outside the music folder, even if the file exists', () async {
+      final outsideDir = await Directory.systemTemp.createTemp('repo_test_out_');
+      addTearDown(() => outsideDir.delete(recursive: true));
+      final outside = '${outsideDir.path}/old_import.mp3';
+      await File(outside).create();
+      index.putAll([makeSong('old', outside, 'Old import')]);
 
-        // 2. Put it in the DB
-        final customSong = makeSong(
-          'custom',
-          externalFilePath,
-          'Custom File',
-          isExternal: true,
-        );
-        index.putAll([customSong]);
+      expect(await repository.syncInitialSongLibrary(), isTrue);
 
-        // 3. Put an internal song in DB (which will be deleted since it is not on disk)
-        final internalFilePath = '${tempMusicDir.path}/stale.mp3';
-        index.putAll([makeSong('stale', internalFilePath, 'Stale')]);
+      expect(index.songs, isEmpty);
+    });
 
-        // 4. Run sync
-        final result = await repository.syncInitialSongLibrary();
+    test('announces each successful sync', () async {
+      final synced = expectLater(repository.onLibrarySynced, emits(anything));
 
-        // Should return true (since changes were made: 'stale' was deleted)
-        expect(result, isTrue);
+      // Nothing to change: still announced.
+      expect(await repository.syncInitialSongLibrary(), isFalse);
+      await synced;
+    });
+  });
 
-        // Verify custom file is still in the DB, but stale song is deleted
-        final storedPaths = index.songs.keys.toSet();
-        expect(storedPaths, {externalFilePath});
+  group('unused covers', () {
+    late Directory artDir;
+    late SongRepositoryImpl withCovers;
 
-        // Cleanup
-        await tempExternalDir.delete(recursive: true);
-      },
-    );
+    setUp(() async {
+      artDir = await Directory.systemTemp.createTemp('repo_test_art_');
+      withCovers = SongRepositoryImpl(
+        fileScannerService: scanner,
+        songIndex: index,
+        favouritesStore: favourites,
+        musicDirectoryProvider: () => tempMusicDir.path,
+        artworkStore: ArtworkStore(directory: artDir),
+      );
+    });
 
-    test(
-      'deletes custom external songs during folder sync if they no longer exist on disk',
-      () async {
-        // 1. Put a missing external file path in DB (without creating it on disk)
-        final externalFilePath = '/nonexistent/external_song.mp3';
-        final customSong = makeSong(
-          'custom',
-          externalFilePath,
-          'Custom File',
-          isExternal: true,
-        );
-        index.putAll([customSong]);
+    tearDown(() async {
+      await withCovers.close();
+      await artDir.delete(recursive: true);
+    });
 
-        // 2. Run sync
-        final result = await repository.syncInitialSongLibrary();
+    /// A cover file last saved two days ago.
+    File oldCover(String name) => File('${artDir.path}/$name')
+      ..writeAsBytesSync([1, 2, 3])
+      ..setLastModifiedSync(DateTime.now().subtract(const Duration(days: 2)));
 
-        // Should return true (since changes were made: missing custom file deleted)
-        expect(result, isTrue);
+    Future<void> untilGone(File file) async {
+      for (var i = 0; i < 100 && file.existsSync(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
 
-        // Verify DB is empty
-        expect(index.songs.values, isEmpty);
-      },
-    );
+    test('are deleted after a sync; covers in use are kept', () async {
+      final path = '${tempMusicDir.path}/a.mp3';
+      await File(path).create();
+      final stat = await File(path).stat();
+      index.putAll([
+        makeSong('a', path, 'A')
+          ..mtime = stat.modified.millisecondsSinceEpoch
+          ..size = stat.size
+          ..artworkKey = 'used.jpg',
+      ]);
+      final used = oldCover('used.jpg');
+      final unused = oldCover('unused.jpg');
+
+      await withCovers.syncInitialSongLibrary();
+      await untilGone(unused);
+
+      expect(unused.existsSync(), isFalse);
+      expect(used.existsSync(), isTrue);
+    });
+
+    test('are kept without an artwork store', () async {
+      final unused = oldCover('unused.jpg');
+
+      await repository.syncInitialSongLibrary();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(unused.existsSync(), isTrue);
+    });
   });
 
   group('subfolders', () {
@@ -461,17 +392,6 @@ void main() {
       expect(await repository.syncInitialSongLibrary(), isTrue);
 
       expect(index.songs.keys.toSet(), {top, nested});
-    });
-
-    test('songs in subfolders are not external', () async {
-      final nested = '${tempMusicDir.path}/Artist/b.mp3';
-      await File(nested).create(recursive: true);
-      scanAnyFile();
-
-      await repository.syncInitialSongLibrary();
-
-      final song = (await repository.getSongsByPaths([nested])).single;
-      expect(song.isExternal, isFalse);
     });
 
     test('songs of a deleted subfolder are removed', () async {
@@ -559,17 +479,6 @@ void main() {
       expect(await repository.syncInitialSongLibrary(), isTrue);
 
       expect(index.songs[path]!.addedAt, modified);
-    });
-
-    test('an imported song dates from its import', () async {
-      final before = DateTime.now().toUtc();
-      when(
-        () => scanner.buildSongModel('/new.mp3'),
-      ).thenAnswer((_) async => makeSong('new', '/new.mp3', 'New Song'));
-
-      await repository.addSongsByPaths(['/new.mp3']);
-
-      expect(index.songs['/new.mp3']!.addedAt!.isBefore(before), isFalse);
     });
   });
 
@@ -796,7 +705,6 @@ void main() {
       addTearDown(sub.cancel);
 
       await repository.deleteSongByPath('/missing.mp3');
-      await repository.addSongsByPaths(const []);
       await pumpEventQueue();
       expect(changes, isEmpty);
     });

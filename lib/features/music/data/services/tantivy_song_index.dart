@@ -54,9 +54,19 @@ class TantivySongIndex implements SongIndex {
     return p.join(home, Constants.tantivyIndexPath);
   }
 
+  /// Shared by concurrent [open] calls.
+  Future<void>? _opening;
+
   @override
-  Future<void> open() async {
-    if (_opened) return;
+  Future<void> open() {
+    if (_opened) return Future.value();
+    return _opening ??= _open().catchError((Object e, StackTrace s) {
+      _opening = null; // tried again on the next call
+      Error.throwWithStackTrace(e, s);
+    });
+  }
+
+  Future<void> _open() async {
     _rustLibInit ??= tantivy.RustLib.init();
     try {
       await _rustLibInit;
@@ -70,7 +80,8 @@ class TantivySongIndex implements SongIndex {
     // Tantivy allows a single index writer per folder; check for another
     // instance ourselves first.
     if (!await _lockInstance(dir)) throw AppAlreadyRunningException();
-    tantivy.initTantivy(dirPath: dir.path, tokenizerType: 'default');
+    // Async: creating the writer (or rebuilding) can take a while.
+    await tantivy.initTantivy(dirPath: dir.path, tokenizerType: 'default');
     _opened = true;
     AppLogger.i('[TantivySongIndex] Opened at ${dir.path}');
   }
@@ -192,8 +203,9 @@ class TantivySongIndex implements SongIndex {
   @override
   Future<void> close() async {
     if (!_opened) return;
-    tantivy.closeTantivy();
     _opened = false;
+    _opening = null;
+    await tantivy.closeTantivy();
   }
 
   /// Unsigned values for the index (a missing file has size -1).
@@ -211,7 +223,7 @@ class TantivySongIndex implements SongIndex {
     },
     mtime: _u64(song.mtime),
     size: _u64(song.size),
-    artworkBase64: song.artworkBase64,
+    artworkKey: song.artworkKey,
     lastScannedAt: _u64(song.lastScannedAt.millisecondsSinceEpoch),
     addedAt: _u64(
       (song.addedAt ?? song.lastScannedAt).millisecondsSinceEpoch,
@@ -231,7 +243,7 @@ class TantivySongIndex implements SongIndex {
       final ms? => SongModel.formatDuration(ms.toInt() ~/ 1000),
       null => null,
     },
-    artworkBase64: track.artworkBase64,
+    artworkKey: track.artworkKey,
     lastScannedAt: DateTime.fromMillisecondsSinceEpoch(
       track.lastScannedAt.toInt(),
       isUtc: true,

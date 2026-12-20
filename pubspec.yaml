@@ -56,7 +56,8 @@ dependencies:
   dbus: ">=0.7.12 <0.9.0"
   audio_metadata_reader: ^1.6.0
   file: ^7.0.1
-  image: ^4.3.0
+  # Cover files are named by the SHA-1 of the image.
+  crypto: ^3.0.6
   # Audio outputs through libpulse, as in the Settings app.
   pulseaudio: ^0.0.8
   # Full-text search index that stores the song library.

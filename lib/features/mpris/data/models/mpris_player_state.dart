@@ -24,8 +24,8 @@ class MprisTrack extends Equatable {
   /// Source: `PlaybackState.songDuration` (when > zero).
   final Duration? length;
 
-  /// `mpris:artUrl`, a `file://` URI. Source: `SongModel.artworkBase64`,
-  /// written to a file by `MprisArtworkStore`.
+  /// `mpris:artUrl`, a `file://` URI: the song's cover file (see
+  /// `MprisArtworkStore`).
   final Uri? artUrl;
 
   /// `xesam:url`, a `file://` URI. Source: `SongModel.path`.

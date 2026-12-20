@@ -13,6 +13,7 @@ import 'package:mechanix_music/features/music/bloc/song_bloc.dart';
 import 'package:mechanix_music/features/music/bloc/song_event.dart';
 import 'package:mechanix_music/features/music/bloc/song_state.dart';
 import 'package:mechanix_music/features/music/data/models/playback_session.dart';
+import 'package:mechanix_music/features/music/data/models/scan_progress.dart';
 import 'package:mechanix_music/features/music/data/models/song_change.dart';
 import 'package:mechanix_music/features/music/data/models/song_model.dart';
 import 'package:mechanix_music/features/music/data/repository/playback_repository.dart';
@@ -79,6 +80,8 @@ void main() {
   late StreamController<List<String>> removedController;
   late StreamController<SongChange> changedController;
   late StreamController<void> libraryController;
+  late StreamController<ScanProgress?> scanController;
+  late StreamController<Duration> positionController;
 
   setUpAll(() {
     registerFallbackValue(Duration.zero);
@@ -105,6 +108,8 @@ void main() {
     removedController = StreamController<List<String>>.broadcast();
     changedController = StreamController<SongChange>.broadcast();
     libraryController = StreamController<void>.broadcast();
+    scanController = StreamController<ScanProgress?>.broadcast();
+    positionController = StreamController<Duration>.broadcast();
 
     var isPlaying = false;
     when(() => repo.isPlaying).thenAnswer((_) => isPlaying);
@@ -112,6 +117,9 @@ void main() {
     when(
       () => repo.onDurationChanged,
     ).thenAnswer((_) => durationController.stream);
+    when(
+      () => repo.onPositionChanged,
+    ).thenAnswer((_) => positionController.stream);
     when(
       () => repo.onSongComplete,
     ).thenAnswer((_) => completeController.stream);
@@ -130,7 +138,7 @@ void main() {
     });
     when(() => repo.dispose()).thenAnswer((_) async {});
     when(() => repo.getDuration()).thenAnswer((_) async => null);
-    when(() => repo.prepare(any())).thenAnswer((_) async {});
+    when(() => repo.prepare(any(), position: any(named: 'position'))).thenAnswer((_) async {});
     when(
       () => repo.getCurrentPosition(),
     ).thenAnswer((_) async => Duration.zero);
@@ -145,6 +153,9 @@ void main() {
     when(
       () => songRepo.onLibraryChanged,
     ).thenAnswer((_) => libraryController.stream);
+    when(
+      () => songRepo.onScanProgress,
+    ).thenAnswer((_) => scanController.stream);
     when(() => songRepo.deleteSongByPath(any())).thenAnswer((_) async {});
     when(() => songRepo.readSongFiles(any())).thenAnswer((_) async => []);
     when(() => songRepo.getSongsByPaths(any())).thenAnswer(
@@ -165,6 +176,8 @@ void main() {
     await removedController.close();
     await changedController.close();
     await libraryController.close();
+    await scanController.close();
+    await positionController.close();
   });
 
   PlaybackBloc buildBloc() => PlaybackBloc(repo, songBloc);
@@ -1006,6 +1019,27 @@ void main() {
           ..add(null);
       },
       wait: const Duration(milliseconds: 450),
+      expect: () => [PlaybackState(order: p5)],
+      verify: (_) => verify(
+        () => songRepo.getSongPaths(sort: any(named: 'sort')),
+      ).called(1),
+    );
+
+    blocTest<PlaybackBloc, PlaybackState>(
+      'a scan refreshes a library queue once, when it ends',
+      build: buildBloc,
+      seed: () => PlaybackState(order: [p5[0]]),
+      act: (bloc) async {
+        // Batches slower than the refresh delay, as on a first scan.
+        for (var done = 50; done <= 150; done += 50) {
+          scanController.add(ScanProgress(done: done, total: 150));
+          libraryController.add(null);
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
+        verifyNever(() => songRepo.getSongPaths(sort: any(named: 'sort')));
+        scanController.add(null);
+      },
+      wait: const Duration(milliseconds: 100),
       expect: () => [PlaybackState(order: p5)],
       verify: (_) => verify(
         () => songRepo.getSongPaths(sort: any(named: 'sort')),
@@ -1943,8 +1977,9 @@ void main() {
           repeatMode: RepeatMode.all,
         ),
       );
-      verify(() => repo.prepare(p5[2])).called(1);
-      verify(() => repo.seek(at)).called(1);
+      // Loaded to start at the saved position when played.
+      verify(() => repo.prepare(p5[2], position: at)).called(1);
+      verifyNever(() => repo.seek(any()));
       verifyNever(() => repo.play(any()));
     });
 
@@ -1992,7 +2027,7 @@ void main() {
 
       expect(bloc.state.song, isNull);
       expect(bloc.state.repeatMode, RepeatMode.all);
-      verifyNever(() => repo.prepare(any()));
+      verifyNever(() => repo.prepare(any(), position: any(named: 'position')));
     });
 
     test('a song picked meanwhile is kept', () async {
@@ -2006,12 +2041,14 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 450));
 
       expect(bloc.state.song, same(list5[0]));
-      verifyNever(() => repo.prepare(any()));
+      verifyNever(() => repo.prepare(any(), position: any(named: 'position')));
     });
 
     test('a song played while the restored one loads is not moved', () async {
       final loading = Completer<void>();
-      when(() => repo.prepare(any())).thenAnswer((_) => loading.future);
+      when(
+        () => repo.prepare(any(), position: any(named: 'position')),
+      ).thenAnswer((_) => loading.future);
       final bloc = buildWith(MemorySessionStore(loaded: saved()));
       addTearDown(bloc.close);
       await pumpEventQueue();
@@ -2026,7 +2063,10 @@ void main() {
     });
 
     test('play starts a restored song the player could not load', () async {
-      when(() => repo.prepare(any())).thenThrow(Exception('not ready'));
+      var loads = 0;
+      when(() => repo.prepare(any(), position: any(named: 'position'))).thenAnswer((_) async {
+        if (loads++ == 0) throw Exception('not ready');
+      });
       final bloc = buildWith(MemorySessionStore(loaded: saved()));
       addTearDown(bloc.close);
       await pumpEventQueue();
@@ -2034,9 +2074,40 @@ void main() {
       bloc.add(const PlaybackResume());
       await pumpEventQueue();
 
+      // Loaded again, to start at the saved position.
+      verify(() => repo.prepare(p5[2], position: at)).called(2);
       verify(() => repo.play(p5[2])).called(1);
-      verify(() => repo.seek(at)).called(1);
       expect(bloc.state.status, PlaybackStatus.playing);
+    });
+
+    test('playing a restored song shows at once; the player moves it', () async {
+      final bloc = buildWith(MemorySessionStore(loaded: saved()));
+      addTearDown(bloc.close);
+      await pumpEventQueue();
+
+      bloc.add(const PlaybackResume());
+      await pumpEventQueue();
+
+      expect(bloc.state.status, PlaybackStatus.playing);
+      verify(() => repo.play(p5[2])).called(1);
+      // The move to the saved position is the player's (prepare).
+      verifyNever(() => repo.seek(any()));
+    });
+
+    test('a seek before playing a restored song moves where it starts', () async {
+      final bloc = buildWith(MemorySessionStore(loaded: saved()));
+      addTearDown(bloc.close);
+      await pumpEventQueue();
+
+      bloc.add(const PlaybackSeek(Duration(seconds: 7)));
+      await pumpEventQueue();
+      verify(() => repo.seek(const Duration(seconds: 7))).called(1);
+
+      bloc.add(const PlaybackResume());
+      await pumpEventQueue();
+      verify(
+        () => repo.prepare(p5[2], position: const Duration(seconds: 7)),
+      ).called(1);
     });
 
     test('saves the queue and the song as they change', () async {

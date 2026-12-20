@@ -34,7 +34,9 @@ abstract class SongRepository {
 
   /// Scan progress per batch; null when done.
   Stream<ScanProgress?> get onScanProgress;
-  Future<void> addSongsByPaths(List<String> paths);
+
+  /// Fires after each successful library sync.
+  Stream<void> get onLibrarySynced;
   Future<void> deleteSongByPath(String path);
 
   /// Removes songs in [paths] whose file is gone; returns their paths.

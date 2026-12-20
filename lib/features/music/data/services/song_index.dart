@@ -32,8 +32,8 @@ class SongScanState extends Equatable {
 /// [SongModel.path].
 ///
 /// The production implementation is `TantivySongIndex`; tests use an
-/// in-memory one. Returned songs have [SongModel.isFavourite] and
-/// [SongModel.isExternal] unset: the repository fills them in.
+/// in-memory one. Returned songs have [SongModel.isFavourite] unset: the
+/// repository fills it in.
 abstract class SongIndex {
   /// Opens the index. Safe to call more than once.
   Future<void> open();

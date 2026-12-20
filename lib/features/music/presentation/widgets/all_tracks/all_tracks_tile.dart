@@ -58,7 +58,7 @@ class AllTracksTile extends StatelessWidget {
             ),
             leadingWidgets: [
               TrackArtwork(
-                artworkBase64: song.artworkBase64,
+                artworkKey: song.artworkKey,
                 highlighted: isCurrent,
               ),
             ],

@@ -13,12 +13,12 @@ import 'package:mechanix_music/features/music/data/repository/playback_repositor
 class TrackArtwork extends StatelessWidget {
   const TrackArtwork({
     super.key,
-    required this.artworkBase64,
+    required this.artworkKey,
     this.size = 56,
     this.highlighted = false,
   });
 
-  final String? artworkBase64;
+  final String? artworkKey;
   final double size;
   final bool highlighted;
 
@@ -39,8 +39,8 @@ class TrackArtwork extends StatelessWidget {
     return FittedBox(
       fit: BoxFit.scaleDown,
       child: highlighted
-          ? ProgressArtwork(artworkBase64: artworkBase64, size: size)
-          : ArtworkCircle(artworkBase64: artworkBase64, size: size),
+          ? ProgressArtwork(artworkKey: artworkKey, size: size)
+          : ArtworkCircle(artworkKey: artworkKey, size: size),
     );
   }
 }
@@ -53,12 +53,12 @@ class TrackArtwork extends StatelessWidget {
 class ProgressArtwork extends StatefulWidget {
   const ProgressArtwork({
     super.key,
-    required this.artworkBase64,
+    required this.artworkKey,
     required this.size,
     this.strokeWidth = 4,
   });
 
-  final String? artworkBase64;
+  final String? artworkKey;
   final double size;
   final double strokeWidth;
 
@@ -163,7 +163,7 @@ class _ProgressArtworkState extends State<ProgressArtwork> {
                 ),
               ),
               ArtworkCircle(
-                artworkBase64: widget.artworkBase64,
+                artworkKey: widget.artworkKey,
                 // Reaches the middle of the ring, as in the mini player.
                 size: size - widget.strokeWidth,
               ),
@@ -180,16 +180,16 @@ class _ProgressArtworkState extends State<ProgressArtwork> {
 class ArtworkCircle extends StatelessWidget {
   const ArtworkCircle({
     super.key,
-    required this.artworkBase64,
+    required this.artworkKey,
     required this.size,
   });
 
-  final String? artworkBase64;
+  final String? artworkKey;
   final double size;
 
   @override
   Widget build(BuildContext context) {
-    final bytes = ArtworkCache.decode(artworkBase64);
+    final cover = Artwork.image(artworkKey);
     final cacheSize = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
 
     // The placeholder asset is a rounded square with a thin dark edge and
@@ -231,12 +231,12 @@ class ArtworkCircle extends StatelessWidget {
 
     return SizedBox.square(
       dimension: size,
-      child: bytes == null
+      child: cover == null
           ? placeholder
           : ClipOval(
               child: Image(
                 image: ResizeImage(
-                  MemoryImage(bytes),
+                  cover,
                   width: cacheSize,
                   height: cacheSize,
                   policy: ResizeImagePolicy.fit,

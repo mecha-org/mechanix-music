@@ -20,8 +20,7 @@ class InMemorySongIndex implements SongIndex {
 
   /// Copies keep only what the index stores, like the real one.
   static SongModel _copy(SongModel song) => SongModel.fromJson(song.toJson())
-    ..addedAt ??= song.lastScannedAt
-    ..isExternal = false;
+    ..addedAt ??= song.lastScannedAt;
 
   List<SongModel> get _sorted => songs.values.map(_copy).toList()
     ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));

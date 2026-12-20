@@ -61,7 +61,7 @@ class _PlaylistCollageState extends State<PlaylistCollage> {
       return;
     }
     if (!mounted || !_samePaths(paths, _loadedFor)) return;
-    setState(() => _artworks = [for (final s in songs) s.artworkBase64]);
+    setState(() => _artworks = [for (final s in songs) s.artworkKey]);
   }
 
   @override
@@ -94,7 +94,7 @@ class _PlaylistCollageState extends State<PlaylistCollage> {
           for (var i = 0; i < 4; i++)
             MiniVinyl(
               diameter: cell,
-              artworkBase64: i < _artworks.length ? _artworks[i] : null,
+              artworkKey: i < _artworks.length ? _artworks[i] : null,
               labelColor: placeholders[i],
             ),
         ],
@@ -110,12 +110,12 @@ class MiniVinyl extends StatelessWidget {
     super.key,
     required this.diameter,
     required this.labelColor,
-    this.artworkBase64,
+    this.artworkKey,
   });
 
   final double diameter;
   final Color labelColor;
-  final String? artworkBase64;
+  final String? artworkKey;
 
   /// Label diameter relative to the disc.
   static const double _labelRatio = 0.5;
@@ -124,7 +124,7 @@ class MiniVinyl extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final labelSize = diameter * _labelRatio;
-    final bytes = ArtworkCache.decode(artworkBase64);
+    final cover = Artwork.image(artworkKey);
     final hole = Container(
       width: diameter * 0.03,
       height: diameter * 0.03,
@@ -150,7 +150,7 @@ class MiniVinyl extends StatelessWidget {
         child: Center(
           child: SizedBox.square(
             dimension: labelSize,
-            child: bytes == null
+            child: cover == null
                 ? solidLabel
                 : Stack(
                     fit: StackFit.expand,
@@ -158,7 +158,7 @@ class MiniVinyl extends StatelessWidget {
                       ClipOval(
                         child: Image(
                           image: ResizeImage(
-                            MemoryImage(bytes),
+                            cover,
                             width:
                                 (labelSize *
                                         MediaQuery.devicePixelRatioOf(context))

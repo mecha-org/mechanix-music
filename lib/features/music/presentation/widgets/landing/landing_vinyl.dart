@@ -38,13 +38,13 @@ class LandingVinyl extends StatelessWidget {
               ),
             ),
             BlocSelector<PlaybackBloc, PlaybackState, String?>(
-              selector: (state) => state.song?.artworkBase64,
-              builder: (context, artworkBase64) {
+              selector: (state) => state.song?.artworkKey,
+              builder: (context, artworkKey) {
                 return ClipOval(
                   child: SizedBox.square(
                     dimension: labelSize,
                     child: _Label(
-                      artworkBase64: artworkBase64,
+                      artworkKey: artworkKey,
                       size: labelSize,
                       emptyColor: colorScheme.surfaceContainer,
                     ),
@@ -70,25 +70,25 @@ class LandingVinyl extends StatelessWidget {
 
 class _Label extends StatelessWidget {
   const _Label({
-    required this.artworkBase64,
+    required this.artworkKey,
     required this.size,
     required this.emptyColor,
   });
 
-  final String? artworkBase64;
+  final String? artworkKey;
   final double size;
   final Color emptyColor;
 
   @override
   Widget build(BuildContext context) {
-    final bytes = ArtworkCache.decode(artworkBase64);
+    final cover = Artwork.image(artworkKey);
     final empty = ColoredBox(color: emptyColor);
-    if (bytes == null) return empty;
+    if (cover == null) return empty;
 
     final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
     return Image(
       image: ResizeImage(
-        MemoryImage(bytes),
+        cover,
         width: pixels,
         height: pixels,
         policy: ResizeImagePolicy.fit,

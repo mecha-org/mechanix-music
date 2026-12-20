@@ -38,9 +38,6 @@ class Constants {
   static const String sessionQueueFilePath =
       '.config/mechanix_apps/music/session_queue.json';
 
-  /// How often the position of a playing song is saved.
-  static const Duration sessionSaveInterval = Duration(seconds: 5);
-
   /// Wait after a change of the song, status or modes before they are
   /// saved, so quick changes cause one write.
   static const Duration sessionSaveDelay = Duration(milliseconds: 500);

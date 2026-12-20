@@ -31,14 +31,14 @@ class MusicMiniPlayer extends StatelessWidget {
         child: Row(
           children: [
             BlocSelector<PlaybackBloc, PlaybackState, String?>(
-              selector: (state) => state.song?.artworkBase64,
-              builder: (context, artworkBase64) =>
+              selector: (state) => state.song?.artworkKey,
+              builder: (context, artworkKey) =>
                   // 40 px ring (4 px) around round artwork, in a 44 px slot.
                   SizedBox.square(
                     dimension: 44,
                     child: Center(
                       child: ProgressArtwork(
-                        artworkBase64: artworkBase64,
+                        artworkKey: artworkKey,
                         size: 40,
                       ),
                     ),

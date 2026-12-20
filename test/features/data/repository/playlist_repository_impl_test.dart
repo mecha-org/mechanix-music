@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -304,20 +305,53 @@ void main() {
       await fired;
     });
 
-    test('removeMissingSongs keeps only songs whose file exists', () async {
-      final real = File('${dir.path}/real.mp3')..writeAsStringSync('x');
+    test('removeSongsNotInLibrary keeps only library songs', () async {
+      when(() => songs.getSongPaths()).thenAnswer((_) async => ['/lib.mp3']);
       final a = await repository.createPlaylist('A');
-      await repository.setPlaylistSongs(a.id, [real.path, '/no/such.mp3']);
-      await favourites.setEntries([
-        const M3u8Entry(path: '/no/such.mp3'),
-        M3u8Entry(path: real.path),
+      await repository.setPlaylistSongs(a.id, ['/lib.mp3', '/outside.mp3']);
+      await favourites.setEntries(const [
+        M3u8Entry(path: '/outside.mp3'),
+        M3u8Entry(path: '/lib.mp3'),
       ]);
 
-      expect(await repository.removeMissingSongs(), 2);
+      expect(await repository.removeSongsNotInLibrary(), 2);
 
-      expect((await userPlaylists()).single.songPaths, [real.path]);
-      expect(await favourites.paths(), [real.path]);
-      expect(await repository.removeMissingSongs(), 0);
+      expect((await userPlaylists()).single.songPaths, ['/lib.mp3']);
+      expect(await favourites.paths(), ['/lib.mp3']);
+      expect(await repository.removeSongsNotInLibrary(), 0);
+    });
+
+    test('removeSongsNotInLibrary keeps everything if the library fails', () async {
+      when(() => songs.getSongPaths()).thenThrow(Exception('locked'));
+      final a = await repository.createPlaylist('A');
+      await repository.setPlaylistSongs(a.id, ['/x.mp3']);
+
+      expect(await repository.removeSongsNotInLibrary(), 0);
+      expect((await userPlaylists()).single.songPaths, ['/x.mp3']);
+    });
+
+    test('songs not in the library are dropped after each sync', () async {
+      final synced = StreamController<void>.broadcast();
+      addTearDown(synced.close);
+      when(() => songs.onSongsRemoved).thenAnswer((_) => const Stream.empty());
+      when(() => songs.onSongMoved).thenAnswer((_) => const Stream.empty());
+      when(() => songs.onLibrarySynced).thenAnswer((_) => synced.stream);
+      when(() => songs.getSongPaths()).thenAnswer((_) async => ['/lib.mp3']);
+      final following = PlaylistRepositoryImpl(
+        playlistsDirectoryProvider: () => dir.path,
+        songRepository: songs,
+        favouritesStore: favourites,
+      );
+      final a = await following.createPlaylist('A');
+      await following.setPlaylistSongs(a.id, ['/lib.mp3', '/outside.mp3']);
+
+      synced.add(null);
+      for (var i = 0; i < 100; i++) {
+        if ((await userPlaylists()).single.songPaths.length == 1) break;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+
+      expect((await userPlaylists()).single.songPaths, ['/lib.mp3']);
     });
 
     test('moveSong updates the path in user playlists', () async {
