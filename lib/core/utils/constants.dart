@@ -51,6 +51,11 @@ class Constants {
 
   static const String musicDirPath = '/Music';
   static const Duration debounceDuration = Duration(milliseconds: 300);
+
+  /// How long the file watcher collects settled files before reading
+  /// them together on one isolate.
+  static const Duration readBatchDelay = Duration(milliseconds: 300);
+
   static const audioExt = [
     '.mp3',
     '.wav',

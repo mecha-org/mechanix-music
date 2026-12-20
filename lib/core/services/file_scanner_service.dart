@@ -8,15 +8,24 @@ import 'package:mechanix_music/features/music/data/models/song_model.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+/// Reads the tags of [file]; embedded pictures only if [getImage].
+typedef TagReader = AudioMetadata Function(File file, bool getImage);
+
+AudioMetadata _readTagsFromFile(File file, bool getImage) =>
+    readMetadata(file, getImage: getImage);
+
 class FileScannerService {
-  FileScannerService({ArtworkStore? artwork})
-    : _artwork = artwork ?? ArtworkStore.instance;
+  FileScannerService({ArtworkStore? artwork, TagReader? readTags})
+    : _artwork = artwork ?? ArtworkStore.instance,
+      _readTags = readTags ?? _readTagsFromFile;
 
   /// Where embedded covers are saved; songs keep only the key.
   final ArtworkStore _artwork;
 
-  /// Cover keys by artist, album and size, so an album's cover is hashed
-  /// once.
+  final TagReader _readTags;
+
+  /// Cover keys by `artist|album`, so an album's pictures are read and
+  /// hashed once, for its first track.
   final Map<String, String> _albumCovers = {};
 
   /// Scans [dirPath] and its subfolders for audio files. Hidden files and
@@ -80,7 +89,8 @@ class FileScannerService {
       try {
         final file = File(filePath);
         if (!await file.exists()) return null;
-        meta = readMetadata(file, getImage: true);
+        // Tags only: the picture is read below if the album needs one.
+        meta = _readTags(file, false);
       } catch (metaError) {
         AppLogger.i(
           '[FileScannerService] No metadata for "$filePath": $metaError',
@@ -104,11 +114,10 @@ class FileScannerService {
           ? _formatDuration(meta!.duration!.inSeconds)
           : null;
 
-      // The embedded cover, saved to the cover cache.
-      final pictures = meta?.pictures;
-      final artworkKey = pictures == null || pictures.isEmpty
+      // The embedded cover, saved to the cover cache. No tags, no cover.
+      final artworkKey = meta == null
           ? null
-          : await _saveCover(pictures.first.bytes, '$artist|$album');
+          : await _coverFor(File(filePath), artist, album);
 
       return SongModel(
         id: id,
@@ -130,13 +139,29 @@ class FileScannerService {
     }
   }
 
-  /// Key of [albumId]'s cover [bytes], saved unless already known.
-  Future<String?> _saveCover(List<int> bytes, String albumId) async {
-    final id = '$albumId|${bytes.length}';
-    final known = _albumCovers[id];
-    if (known != null && await _artwork.fileFor(known).exists()) return known;
-    final key = await _artwork.save(bytes);
-    if (key != null) _albumCovers[id] = key;
+  /// Key of the cover of [file], whose album is [album] by [artist]. An
+  /// album's saved cover is reused without reading the file's pictures;
+  /// songs without an album read their own.
+  Future<String?> _coverFor(File file, String artist, String? album) async {
+    final albumId = album == null ? null : '$artist|$album';
+    if (albumId != null) {
+      final known = _albumCovers[albumId];
+      if (known != null && await _artwork.fileFor(known).exists()) {
+        return known;
+      }
+    }
+
+    final List<Picture> pictures;
+    try {
+      pictures = _readTags(file, true).pictures;
+    } catch (e) {
+      AppLogger.i('[FileScannerService] No cover for "${file.path}": $e');
+      return null;
+    }
+    if (pictures.isEmpty) return null;
+
+    final key = await _artwork.save(pictures.first.bytes);
+    if (key != null && albumId != null) _albumCovers[albumId] = key;
     return key;
   }
 

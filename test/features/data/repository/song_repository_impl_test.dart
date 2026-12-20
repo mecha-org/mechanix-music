@@ -929,6 +929,58 @@ void main() {
       expect(index.songs, isEmpty);
     }, timeout: timeout);
 
+    test('files copied together are indexed in one batch', () async {
+      scanAnyFile();
+      expect(await repository.syncInitialSongLibrary(), isFalse);
+
+      final changes = <void>[];
+      final sub = repository.onLibraryChanged.listen(changes.add);
+      addTearDown(sub.cancel);
+
+      final paths = [
+        for (var i = 1; i <= 5; i++) '${tempMusicDir.path}/Album/$i.flac',
+      ];
+      final lastUpserted = upsertOf(paths.last);
+      Directory('${tempMusicDir.path}/Album').createSync();
+      // Let the watcher pick up the new folder before the files arrive.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      for (final path in paths) {
+        await File(path).writeAsBytes([0, 1, 2]);
+      }
+      await lastUpserted.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
+
+      expect(index.songs.keys.toSet(), paths.toSet());
+      expect(changes, hasLength(1));
+    }, timeout: timeout);
+
+    test('a move and a new file in one batch are both handled', () async {
+      final from = '${tempMusicDir.path}/old.mp3';
+      final to = '${tempMusicDir.path}/moved.mp3';
+      final added = '${tempMusicDir.path}/added.mp3';
+      await File(from).writeAsBytes([0]);
+      final stat = await File(from).stat();
+      index.putAll([
+        makeSong('o', from, 'Old')
+          ..mtime = stat.modified.millisecondsSinceEpoch
+          ..size = stat.size,
+      ]);
+      scanAnyFile();
+      expect(await repository.syncInitialSongLibrary(), isFalse);
+
+      final moved = expectLater(
+        repository.onSongMoved,
+        emits((from: from, to: to)),
+      );
+      final upserted = upsertOf(added);
+      await File(from).rename(to);
+      await File(added).writeAsBytes([0, 1]);
+      await Future.wait([moved, upserted]).timeout(const Duration(seconds: 5));
+
+      expect(index.songs.keys.toSet(), {to, added});
+      expect(index.songs[to]!.id, 'o');
+    }, timeout: timeout);
+
     test('other files are ignored', () async {
       expect(await repository.syncInitialSongLibrary(), isFalse);
 

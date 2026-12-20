@@ -61,6 +61,14 @@ class SongRepositoryImpl extends SongRepository {
   /// Removals held briefly to detect moves; see [_removeLater].
   final Map<String, ({String path, Timer timer})> _pendingRemovals = {};
 
+  /// Files waiting to be read in one batch, see [_queueRead]: new path →
+  /// the path it moved from, or null for a new or changed file.
+  final Map<String, String?> _pendingReads = {};
+  Timer? _readFlush;
+
+  /// The batch being read; batches run one after another.
+  Future<void> _reading = Future.value();
+
   // Stream that bloc will listen to for live changes
   final StreamController<SongChange> _onSongChanged =
       StreamController<SongChange>.broadcast();
@@ -145,8 +153,8 @@ class SongRepositoryImpl extends SongRepository {
   Stream<FileSystemEntity> _walk(String root) => walkMusicFolder(root);
 
   /// Fills in the fields that are not stored in the index.
-  SongModel _decorate(SongModel song) => song
-    ..isFavourite = _favouritePaths?.contains(song.path) ?? false;
+  SongModel _decorate(SongModel song) =>
+      song..isFavourite = _favouritePaths?.contains(song.path) ?? false;
 
   List<SongModel> _decorateAll(List<SongModel> songs) =>
       songs.map(_decorate).toList();
@@ -220,6 +228,10 @@ class SongRepositoryImpl extends SongRepository {
       pending.timer.cancel();
     }
     _pendingRemovals.clear();
+    _readFlush?.cancel();
+    _readFlush = null;
+    _pendingReads.clear();
+    await _reading;
 
     await _onSongChanged.close();
     await _onSongsRemoved.close();
@@ -547,9 +559,7 @@ class SongRepositoryImpl extends SongRepository {
 
   void _onFileSystemEvent(FileSystemEvent event) {
     final path = event.path;
-    final destination = event is FileSystemMoveEvent
-        ? event.destination
-        : null;
+    final destination = event is FileSystemMoveEvent ? event.destination : null;
 
     if (event.isDirectory) {
       switch (event.type) {
@@ -585,7 +595,7 @@ class SongRepositoryImpl extends SongRepository {
         if (destination != null && _isScannedFile(destination)) {
           if (fromScanned) {
             _cancelDebounce(path);
-            unawaited(_onMove(oldPath: path, newPath: destination));
+            _queueRead(destination, from: path);
           } else {
             // e.g. a download renamed from `song.mp3.part` to `song.mp3`.
             _debounce(destination, () => _onFileSettled(destination));
@@ -601,7 +611,7 @@ class SongRepositoryImpl extends SongRepository {
     final oldPath = _takePendingRemoval(path, isDirectory: false);
     if (oldPath != null && oldPath != path) {
       _cancelDebounce(oldPath);
-      unawaited(_onMove(oldPath: oldPath, newPath: path));
+      _queueRead(path, from: oldPath);
       return;
     }
     _debounce(path, () => _onFileSettled(path));
@@ -610,11 +620,7 @@ class SongRepositoryImpl extends SongRepository {
   /// Indexes [path], or moves a same-named song that just disappeared.
   void _onFileSettled(String path) {
     final oldPath = _takePendingRemoval(path, isDirectory: false);
-    if (oldPath != null && oldPath != path) {
-      unawaited(_onMove(oldPath: oldPath, newPath: path));
-    } else {
-      unawaited(_onUpsert(path));
-    }
+    _queueRead(path, from: oldPath);
   }
 
   void _onFileDisappeared(String path) {
@@ -632,7 +638,7 @@ class SongRepositoryImpl extends SongRepository {
         _watchFolder(entity.path);
       } else {
         final path = entity.path;
-        _debounce(path, () => _onUpsert(path));
+        _debounce(path, () => _queueRead(path));
       }
     }
   }
@@ -663,9 +669,9 @@ class SongRepositoryImpl extends SongRepository {
         final oldPath = moved.remove(path);
         if (oldPath != null && oldPath != path) {
           _cancelDebounce(oldPath);
-          await _onMove(oldPath: oldPath, newPath: path);
+          _queueRead(path, from: oldPath);
         } else {
-          _debounce(path, () => _onUpsert(path));
+          _debounce(path, () => _queueRead(path));
         }
       }
 
@@ -766,67 +772,109 @@ class SongRepositoryImpl extends SongRepository {
     }
   }
 
-  Future<void> _onUpsert(String path) async {
-    try {
-      final song = await _fileScannerService.buildSongModel(path);
-      if (song == null) return;
-
-      final existing = await _index.getByPaths([path]);
-      if (existing.isNotEmpty) _keepIdentity(song, existing.first);
-
-      await _index.upsert([await _withFileStat(song)]);
-      _libraryChanged();
-      AppLogger.i('[FileWatcher] Upserted: $path');
-      _onSongChanged.add(
-        SongChange(type: SongChangeType.upsert, song: _decorate(song)),
-      );
-    } catch (e) {
-      AppLogger.e('[FileWatcher] Upsert failed for $path: $e');
-    }
+  /// Queues [path] to be read and indexed; [from] is the path it moved
+  /// from, if any. Files queued within [Constants.readBatchDelay] of each
+  /// other are read together on one isolate (see [_flushReads]), so copying
+  /// an album reads its files off the UI isolate and announces one library
+  /// change.
+  void _queueRead(String path, {String? from}) {
+    // A move stays a move if the file then settles as a plain upsert.
+    _pendingReads[path] = (from != null && from != path)
+        ? from
+        : _pendingReads[path];
+    _readFlush ??= Timer(Constants.readBatchDelay, () {
+      _readFlush = null;
+      _reading = _reading.then((_) => _flushReads());
+    });
   }
 
-  Future<void> _onMove({
-    required String oldPath,
-    required String newPath,
-  }) async {
+  /// Reads the queued files on one isolate, then indexes and announces them
+  /// together. Errors are only logged.
+  Future<void> _flushReads() async {
+    if (_pendingReads.isEmpty || _onSongChanged.isClosed) return;
+    final reads = Map.of(_pendingReads);
+    _pendingReads.clear();
+
     try {
-      final found = await _index.getByPaths([oldPath]);
-      if (found.isEmpty) {
-        // Not in the library (yet): nothing moves, index the new file.
-        await _onUpsert(newPath);
-        return;
+      final scanned = {
+        for (final song in await _scan(reads.keys.toList())) song.path: song,
+      };
+      final oldPaths = {for (final from in reads.values) ?from};
+      final existing = {
+        for (final song in await _index.getByPaths([
+          ...reads.keys,
+          ...oldPaths,
+        ]))
+          song.path: _decorate(song),
+      };
+
+      final toUpsert = <SongModel>[];
+      final moves = <({SongModel oldSong, SongModel newSong})>[];
+      final upserts = <SongModel>[];
+      // Old paths of moved songs whose new file was gone before it was
+      // read: their songs are removed.
+      final lostMoveSources = <String>[];
+
+      for (final MapEntry(key: path, value: from) in reads.entries) {
+        final old = from == null ? null : existing[from];
+        final song = scanned[path];
+        if (song == null) {
+          // Gone again before it was read: drop the song it moved from.
+          if (old != null && !await File(old.path).exists()) {
+            lostMoveSources.add(old.path);
+          }
+          continue;
+        }
+        if (old != null) {
+          _keepIdentity(song, old);
+          moves.add((oldSong: old, newSong: song));
+        } else {
+          if (existing[path] case final previous?) {
+            _keepIdentity(song, previous);
+          }
+          upserts.add(song);
+        }
+        toUpsert.add(await _withFileStat(song));
       }
-      final existing = _decorate(found.first);
 
-      final updated = await _fileScannerService.buildSongModel(newPath);
-      if (updated == null) return;
-      _keepIdentity(updated, existing);
+      final movedFrom = [for (final move in moves) move.oldSong.path];
+      if (movedFrom.isNotEmpty) await _index.delete(movedFrom);
+      if (toUpsert.isNotEmpty) await _index.upsert(toUpsert);
+      if (toUpsert.isNotEmpty || movedFrom.isNotEmpty) _libraryChanged();
 
-      await _index.delete([oldPath]);
-      await _index.upsert([await _withFileStat(updated)]);
-      _libraryChanged();
-
-      // Favourites are stored by path, so the favourite moves too.
-      if (existing.isFavourite) {
-        await _favourites.set(existing, false);
-        await _favourites.set(updated, true);
-        _favouritePaths
-          ?..remove(oldPath)
-          ..add(newPath);
+      for (final (:oldSong, :newSong) in moves) {
+        // Favourites are stored by path, so the favourite moves too.
+        if (oldSong.isFavourite) {
+          await _favourites.set(oldSong, false);
+          await _favourites.set(newSong, true);
+          _favouritePaths
+            ?..remove(oldSong.path)
+            ..add(newSong.path);
+        }
+        AppLogger.i('[FileWatcher] Moved: ${oldSong.path} → ${newSong.path}');
+        if (!_onSongMoved.isClosed) {
+          _onSongMoved.add((from: oldSong.path, to: newSong.path));
+        }
+        if (!_onSongChanged.isClosed) {
+          _onSongChanged
+            ..add(SongChange(type: SongChangeType.delete, song: oldSong))
+            ..add(
+              SongChange(type: SongChangeType.upsert, song: _decorate(newSong)),
+            );
+        }
+      }
+      for (final song in upserts) {
+        AppLogger.i('[FileWatcher] Upserted: ${song.path}');
+        if (!_onSongChanged.isClosed) {
+          _onSongChanged.add(
+            SongChange(type: SongChangeType.upsert, song: _decorate(song)),
+          );
+        }
       }
 
-      AppLogger.i('[FileWatcher] Moved: $oldPath → $newPath');
-      if (!_onSongMoved.isClosed) {
-        _onSongMoved.add((from: oldPath, to: newPath));
-      }
-      _onSongChanged.add(
-        SongChange(type: SongChangeType.delete, song: existing),
-      );
-      _onSongChanged.add(
-        SongChange(type: SongChangeType.upsert, song: _decorate(updated)),
-      );
+      if (lostMoveSources.isNotEmpty) await _removeSongs(lostMoveSources);
     } catch (e) {
-      AppLogger.e('[FileWatcher] Move failed $oldPath → $newPath: $e');
+      AppLogger.e('[FileWatcher] Reading ${reads.length} file(s) failed: $e');
     }
   }
 }
