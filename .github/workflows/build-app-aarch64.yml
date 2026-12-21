@@ -101,11 +101,18 @@ jobs:
           test -x /opt/flutter-elinux/bin/flutter-elinux
           echo "/opt/flutter-elinux/bin" >> "$GITHUB_PATH"
 
+      # Cargokit-based plugins (flutter_tantivy) need rustup, which the Fedora image does not ship.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          target: aarch64-unknown-linux-gnu
+
       - name: Build music
         run: |
           : "${ELINUX_ENGINE_BASE_URL:?CI_ELINUX_ENGINE_BASE_URL is not set}"
-          echo "[INFO] flutter-elinux engine artifacts from $ELINUX_ENGINE_BASE_URL"
           flutter-elinux pub get
+          export PATH="/opt/flutter-elinux/flutter/bin/cache/dart-sdk/bin:$PATH"          
+          dart --version
           flutter-elinux build elinux --release
 
       - name: Package RPM
@@ -220,11 +227,19 @@ jobs:
           test -x /opt/flutter-elinux/bin/flutter-elinux
           echo "/opt/flutter-elinux/bin" >> "$GITHUB_PATH"
 
+      # Cargokit-based plugins (flutter_tantivy) need rustup.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          target: aarch64-unknown-linux-gnu
+
       - name: Build music
         run: |
           : "${ELINUX_ENGINE_BASE_URL:?CI_ELINUX_ENGINE_BASE_URL is not set}"
           echo "[INFO] flutter-elinux engine artifacts from $ELINUX_ENGINE_BASE_URL"
           flutter-elinux pub get
+          export PATH="/opt/flutter-elinux/flutter/bin/cache/dart-sdk/bin:$PATH"
+          dart --version
           flutter-elinux build elinux --release
 
       - name: Resolve deb release

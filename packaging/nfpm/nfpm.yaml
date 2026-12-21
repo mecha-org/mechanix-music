@@ -27,8 +27,8 @@ contents:
     dst: /usr/share/mechanix/mechanix-music/lib/libapp.so
   - src: ./stage/bundle/lib/libaudioplayers_elinux_plugin.so
     dst: /usr/share/mechanix/mechanix-music/lib/libaudioplayers_elinux_plugin.so
-  - src: ./stage/bundle/lib/libobjectbox.so
-    dst: /usr/share/mechanix/mechanix-music/lib/libobjectbox.so
+  - src: ./stage/bundle/lib/libflutter_tantivy.so
+    dst: /usr/share/mechanix/mechanix-music/lib/libflutter_tantivy.so
   - src: ./stage/bundle/data
     dst: /usr/share/mechanix/mechanix-music/data
   - src: ./packaging/nfpm/scripts/launcher.sh
